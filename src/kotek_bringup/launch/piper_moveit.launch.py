@@ -40,6 +40,10 @@ def generate_launch_description():
         'manipulation_config', default_value='manipulation.yaml')
     manipulation_config = PathJoinSubstitution(
         [bringup_dir, 'config', LaunchConfiguration('manipulation_config')])
+    bridge_config_arg = DeclareLaunchArgument(
+        'bridge_config', default_value='isaac_bridge.yaml')
+    bridge_config = PathJoinSubstitution(
+        [bringup_dir, 'config', LaunchConfiguration('bridge_config')])
 
     moveit_config = (
         MoveItConfigsBuilder('piper_description', package_name='piper_camera_moveit_config')
@@ -140,7 +144,7 @@ def generate_launch_description():
         # dict move_group uses means the bounds enforced here can never
         # drift from the bounds move_group itself checks against.
         parameters=[
-            os.path.join(bringup_dir, 'config', 'isaac_bridge.yaml'),
+            bridge_config,
             moveit_config.robot_description,
             sim_time,
         ],
@@ -174,4 +178,4 @@ def generate_launch_description():
         piper_manipulator,
     ])
 
-    return LaunchDescription([manipulation_config_arg, piper_group])
+    return LaunchDescription([manipulation_config_arg, bridge_config_arg, piper_group])

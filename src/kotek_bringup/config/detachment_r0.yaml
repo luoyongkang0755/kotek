@@ -1,0 +1,26 @@
+# Positions in the Piper planning frame unless named world. Distances in metres.
+frame: base_link
+tip: link6
+normal: [-1.0, 0.0, 0.0]
+sensor_world: [0.435, -0.15, 0.45]
+sensor_size: [0.04, 0.035, 0.08]
+wall_face_world_x: 0.46
+shelf_size: [0.033, 0.06, 0.012]
+fingertip_offset: 0.13503
+grasp_pitch_down: 0.78
+approach_distance: 0.055
+grasp_inset: 0.005
+grasp_height_offset: 0.0  # keep the lower fingertip clear of the shelf
+cartesian_time_scale: 3.0
+detach_distance: 0.07
+sim_axial_overshoot_m: 0.004  # measured about 5 mm overtravel in the Isaac fixture
+open_width: 0.060
+close_width: 0.014
+speed_scale: 0.12
+acceleration_scale: 0.10
+stage_timeout_s: 50.0
+max_joint_step_rad: 0.18
+max_lateral_m: 0.008
+max_position_error_m: 0.008
+max_orientation_error_rad: 0.09
+trials: 1

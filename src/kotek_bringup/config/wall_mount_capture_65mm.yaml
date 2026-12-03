@@ -1,0 +1,458 @@
+# Dedicated hardware-width capture; ordinary wall demo remains unchanged.
+# piper_manipulator overrides for the wall-mount task (4 camera-sensor
+# pick-and-magnetic-mount cycles), loaded INSTEAD of manipulation.yaml via
+# piper_moveit.launch.py's manipulation_config launch argument -- see
+# kotek_wall_mount_demo.launch.py. This is a full copy of manipulation.yaml's
+# piper_manipulator block (not a partial diff) because the launch file swaps
+# ONE param file in for the other rather than layering them: any key left
+# out here silently falls back to piper_manipulator.hpp's Params struct
+# defaults, which are the PEDESTAL demo's tuned values, not necessarily
+# reasonable ones for this task.
+#
+# Every value that differs from manipulation.yaml is called out below with
+# the live /piper/compute_ik measurement that produced it (wall AND the
+# riser cube modeled as real MoveIt CollisionObjects, not just
+# self-collision -- see the wall-mount task's chat history for the full
+# sweep data). Everything else (velocities, planning time/attempts, ...) is
+# copied unchanged from manipulation.yaml's own tuning history -- this task
+# grasps/releases the same gripper hardware, so there is no reason to
+# re-derive those. grasp_width is the one exception -- see its own comment.
+/piper/piper_manipulator:
+  ros__parameters:
+    arm_group: arm
+    gripper_group: gripper
+    # Riser-corner pickups sit close to the arm's own shoulder (radius
+    # ~0.109-0.154m, near arm-mount height) -- unlike the pedestal object
+    # (~0.52m out), the pedestal's approach_distance=0.12 horizontal backoff
+    # is NOT reachable there (every corner failed IK across a wide pitch
+    # sweep at 0.12m backoff). 0.03m is the smallest backoff confirmed
+    # reachable+collision-free (riser cube modeled) at all 4 corners.
+    approach_distance: 0.03
+    # 0.10 -> 0.05 (2026-09-13, measured): with the grasp approach yaw
+    # snapped to {0, +-180} (grasp_yaw_snap_step below), the pregrasp pose
+    # 10cm above the grasp puts link6 at (+/-0.03, +/-0.109, 0.245) -- a
+    # live OMPL sweep (production-identical plan-only requests, wall+riser
+    # as CollisionObjects) found that pose UNPLANNABLE from every start
+    # tried while the same pose at +0.05cm plans cleanly at all 4 corners
+    # (and the 5cm descent to grasp still has fraction 1.0). Only used by
+    # the wall-mount launch (pedestal keeps its own manipulation.yaml).
+    # 0.05 -> 0.04 (2026-10-13, live /piper/compute_ik sweep, ik_probe2): the
+    # real-robot platform layout puts the near riser pair at arm-frame
+    # x=-0.026 (2.6cm aft of the arm column) and link6 z 0.195 (this 0.05)
+    # has NO IK near the column at either approach yaw (z 0.185 OK / 0.195
+    # FAIL, both yaw 0 and yaw pi, both near boxes) -- the shoulder lift
+    # ceiling there is ~0.19. At 0.04 the fingertips (link6 - 0.126) sit at
+    # z 0.059, still 2cm above the box top (0.039), so approach clearance
+    # is preserved. The PLACE preplace keeps its own height
+    # (place_approach_height, still 0.05): place TCP z ~ -0.098 + 0.04 would
+    # breach the measured link6 lower workspace boundary (~ -0.05).
+    approach_height: 0.04
+    # 0.05 -> 0.10 (2026-10-13, live /piper/compute_ik sweep, ik_probe4/5/6):
+    # the arm-forward platform layout pulls the inner wall targets' preplace
+    # toward the near-arm IK region. Height 0.10 keeps the swing and the
+    # carried box higher above the riser boxes (the near-column lift cap
+    # starts the swing only ~3cm over them) and clears the low-z part of
+    # the dead zone (probe6: 36/36 cells IK OK with the box attached).
+    place_approach_height: 0.10
+    # 0.00 -> 0.03 (2026-10-13, box-loss evidence): with NO backoff (smoke8)
+    # the carried box's leading corner (~3.5cm beyond the box center along
+    # the 45deg place tilt) presses the wall face through the entire
+    # descent -- the box slid down the wall and was pried out of the pinch
+    # (held-box check growth +0.42m, box found at the wall foot). The 3cm
+    # toward-arm backoff restores the smoke7-validated clearance. The
+    # 2026-09-13 rationale ("release-capture within the 0.10 attract
+    # range") belongs to the pre-contact-force magnet; the release pose
+    # (_WALL_X) and the final contact geometry are backoff-independent.
+    # Reachability of the inner cells now relies on moveArmToPose's
+    # seeded joint-goal fallback (2026-10-13): pose-goal OMPL sampling
+    # missed the thin IK island 12/12 at place[2] while a current-state-
+    # seeded IK solve hits it every time (ik_probe6).
+    place_approach_distance: 0.03
+    # 2026-10-13 waypoint carry (live path-shape evidence, smoke7/8/10/11):
+    # the free OMPL swing to the preplace planned wide arcs from the low
+    # capped-lift start (box flung mid-swing in smoke8/11; the one short
+    # smooth swing in smoke7 survived). Split: OMPL to directly above the
+    # preplace, then straight cartesian down. 0.06 keeps the inner waypoint
+    # (z 0.158) under the near-column IK ceiling (z~0.19).
+    preplace_waypoint_height: 0.06
+    # grasp_width_near_column: stop-at-contact close, RE-ENABLED 2026-10-14
+    # (corrected layout, near pair IN FRONT of the column). Rationale and
+    # measured history (corrected-layout runs):
+    #   v2  0.018 (17mm squeeze): through-close FLUNG the box 11cm off the
+    #       platform (unrecoverable);
+    #   v5/6 0.033 (2mm squeeze): clean close, ejection guard "box held",
+    #       channel-retrace lift verified held -- but 2mm of bite could not
+    #       survive the preplace swing (box found back on the riser at the
+    #       held-box check);
+    #   v7  0.026 (9mm squeeze): the close itself kicked the box into a
+    #       diagonal pinch (fingers settled 0.0494) -- false "held", fell
+    #       near the wall.
+    # 0.030 (5mm squeeze) is the measured middle: more bite than v6, less
+    # close energy than v7, and the kick-tilt + ejection guards plus the
+    # task's new cycle retry (re-grasp after a place slip) turn the
+    # residual stochastic failures into recoverable events. Stacks with the
+    # ALREADY-ENABLED 4s quasi-static close (grasp_close_duration -- active
+    # since d685669), which keeps the 5mm squeeze quasi-static.
+    # Guard bookkeeping: held box stalls ~0.035 (|stall-cmd| = 0.005 >
+    # the 0.0012 reached-command tolerance), a through-close dips below
+    # the 0.030 threshold ON its way to... -- NOTE the threshold equals the
+    # command now, so a no-stall close reaching the command trips
+    # reached_command (caught), and a true through-close passes below 0.030
+    # (caught); a held box never dips (min ~0.035). Consistent.
+    grasp_width_near_column: 0.0
+    grasp_eject_opening_max: 0.0
+    gripper_open_near_column: 0.0
+    # 0.10 (the pedestal default) left the held box's underside only ~2cm
+    # above the riser top -- fine for the two wall-side corners, but the
+    # rear corners' carry to the wall swings DIRECTLY OVER the riser, and
+    # MoveIt plans that swing knowing nothing about the held box or the
+    # riser (neither is in its planning scene: the box isn't an
+    # AttachedCollisionObject and the riser is a hand-added USD prim, not a
+    # URDF link), so joint-space dips clipped the box against the riser and
+    # knocked it out of the fingers on 4 consecutive rear-corner cycles.
+    # 0.22 clears the riser top by ~14cm; a live isolated rear-corner grasp
+    # confirmed the arm holds the box stably at that height (z~0.72 world).
+    # 0.22 -> 0.12 (2026-09-07): 0.22 is DELIBERATELY unreachable -- every
+    # live lift across multiple full runs executed at fraction 0.609-0.636
+    # (0.22 x 0.609 = 0.134m = the arm's straight-up cartesian ceiling),
+    # leaving the trajectory's END parked exactly at the workspace boundary.
+    # There the arm has almost no velocity authority left: it creeps the
+    # final waypoints under load, overruns MoveIt's expected execution
+    # bound ("Controller is taking too long to execute trajectory ...
+    # Stopping trajectory" -> status=6 abort, observed aborting a full
+    # wall-mount run at grasp[4]'s LIFT_OBJECT), and -- worse -- the
+    # folding rear-corner configuration sweeps the arm's own links through
+    # the held box (invisible to MoveIt), stalling joint2 0.06 rad short
+    # and prying joint7 from its 0.019 stall to 0.131 over ~10s (live
+    # joint telemetry). 0.12 ends the lift ~14mm BELOW the measured
+    # ceiling: the trajectory completes in-bounds with the arm still
+    # having authority, and the box's underside still clears the riser
+    # top by ~12cm (the carries that worked in those same runs swung at
+    # the ACTUAL 0.134 height, so 12mm less is comfortably inside the
+    # envelope that already worked).
+    lift_height: 0.12
+    # 2026-10-13 real-robot platform layout (live-measured, see
+    # Params::lift_lateral_clearance / lift_height_near_column_max;
+    # orientation corrected 2026-10-14): the near riser pair now sits 7.4cm
+    # IN FRONT of the arm column (arm-frame x=+0.074; it was 2.6cm aft at
+    # the pre-correction layout), where the grasp wrist orientation has NO
+    # IK above link6 z~0.18 (ik_probe3: collision-
+    # free but IK-fail, path-direction-independent -- smoke3-6 truncation
+    # at 28-31% was this ceiling, NOT a collision; the lateral-bias theory
+    # is disproven and the bias disabled). The box only needs to clear the
+    # riser top -- MOVE_ARM_TO_PREPLACE is a free OMPL plan from the lift
+    # end (stow_after_lift=false) -- so cap the near-column lift at 3cm
+    # (end z 0.175, ~1cm margin under the measured 0.182 truncation).
+    # lift_lateral_clearance: superseded 2026-10-14 by the near-band
+    # approach-channel retrace (the lift targets the approach pose itself,
+    # arm-only, attach at the top -- see piper_manipulator_node.cpp's
+    # lift_pose block). The bias fixed the PLAN (model) but the executed
+    # lift still dragged the box bottom across the platform top and aborted
+    # mid-trajectory, and retreating kept the box pinched, poisoning the
+    # retries. Kept at 0.0 (disabled) as the diagnostic record.
+    lift_lateral_clearance: 0.0
+    lift_lateral_column_band: 0.08
+    lift_height_near_column_max: 0.03
+    # 2026-10-14 corrected platform orientation (35cm side front-back, arm at
+    # scout x=+0.06): the near pair sits 7.4cm IN FRONT of the arm column
+    # (arm-frame x=+0.074) -- inside a narrow feasible tube (live
+    # /piper/compute_ik probes ik_probe9-16, collision ON, CORRECT arm-frame
+    # coordinates; probe14's CLEAN rows were an artifact of probing scout-
+    # frame x=0.134 as if it were arm-frame and are superseded):
+    #   * axis-snapped yaw=0 folds the wrist over the column (self-collision
+    #     along the whole descent); the radial-yaw fallback probes clean but
+    #     needs an 8.6cm diagonal straddle the 4cm gripper cannot open --
+    #     both rejected;
+    #   * yaw=pi with the wrist BEYOND the box (the node's near-band flip,
+    #     mirror of the validated pre-correction near grasp) is fully clean
+    #     ONLY at pregrasp height <=0.03: at the global approach_height=0.04
+    #     the pregrasp (z 0.185) has no IK; at 0.03 (z 0.175) the whole
+    #     descent is clean with ~1cm fingertip clearance.
+    # The far pair keeps the global height -- its wrist between column and
+    # box probes CLEAN (ik_probe17), so the band/flip/height overrides are
+    # near-column-only.
+    grasp_approach_height_near_column: 0.0
+    # Kept from the 0.22-era design: no longer load-bearing (0.12 is
+    # reachable, not ambitious) but harmless, and it preserves the
+    # "at least half" guard if lift_height is ever raised again.
+    min_lift_fraction: 0.5
+    # Loaded carries (the preplace swing + place descent) run at the slow
+    # lift scalings, not the normal 0.2: at full speed the swing's inertial
+    # torque pivoted the box out of the fingers mid-carry (PhysX point
+    # contacts have no torsional friction; boxes were found fallen directly
+    # under the swing path, landed upright on the riser). Same reasoning as
+    # lift_velocity_scaling's own comment, extended to the whole carry.
+    carry_velocity_scaling: 0.08
+    carry_acceleration_scaling: 0.08
+    # Task 2a (2026-09-18, measured -- see piper_manipulator.hpp Params):
+    # the 23-deg-gate 50-run batch left carry slips as the ONLY failure
+    # class (32/32 unwelded), with per-tick traces showing the box pivoting
+    # in the fingers through the whole carry. The stow->preplace swing is
+    # the longest loaded segment; these extra-slow scalings apply ONLY when
+    # the current-TCP-to-preplace distance exceeds the threshold, so short
+    # carries keep 0.08 and the ~379 s per-run budget stays roughly intact
+    # (smoke-measured swing distances: 0.235-0.362 m across the 4 targets,
+    # so 0.25 fires on the three longer legs; predicted +~15 s each at 0.06).
+    swing_distance_threshold: 0.25   # m
+    swing_velocity_scaling: 0.06
+    swing_acceleration_scaling: 0.06
+    # Task 2b (2026-09-18): box-in-hand verification against the stage's
+    # sensor_cam_N TF frames (published on the demo's DDS domain after the
+    # useDomainIDEnvVar fix in build_wall_stage.py). The PlaceObject goal
+    # names the carried frame (object_frame) -- nearest-frame guessing was
+    # rejected (riser boxes sit in a tight cone around the stow-pose TCP
+    # and repeatedly won the race by mm, smoke2/5). Metric: RIGID-LINK
+    # distance growth -- a held box keeps a constant box-center-to-TCP
+    # distance through every wrist orientation, so latch d0 at place start
+    # and fail before release if it grows past the margin. Measured: stable
+    # carry drifts ~0.02 m (fingers re-seat in the descent); a lost box
+    # lands >=0.15 m farther. Failure aborts the place loudly (no more
+    # "placing air" + COMPLETE).
+    held_box_max_distance: 0.30      # m, absolute sanity at latch
+    held_box_slip_margin: 0.07       # m, allowed d growth before release
+    # Grasp-orientation sanity (2026-09-20, measured): boxes rotated in the
+    # gripper by the grasp-close contact kick reach the release point
+    # rigidly held (pass the distance check) but with the magnet face away
+    # from the wall (e2e10_task2 batch: 6/6 unwelded boxes entered capture
+    # at 62-90 deg misalign and fell). With place_reorient the healthy
+    # carried orientation is known (box -Z along the reorient approach
+    # dir); fail above this tilt error -- abort loudly instead of dropping
+    # the box.
+    # 30 -> 50 (2026-09-22, contact-placement rework, MEASURED): the
+    # near-contact force plateau gives the magnet enough authority at
+    # 8-12mm to drag the GRIPPED box toward the wall normal during the
+    # place descent -- the pre-release tilt vs the approach direction
+    # settles at ~45deg (both a flat-carried box and a wall-normal box
+    # measure 45deg against the 45deg-tilted approach frame), so the old
+    # 30deg gate rejected EVERY placement (10/10 batch). Release-time
+    # orientation is now the magnet's own job -- the misaligned probe
+    # seats a 30deg arrival to 0.0deg at contact. This gate stays only
+    # as a coarse sanity bound against upside-down-class disasters; the
+    # grasp-leg kick check (vs vertical) still catches rotated grasps.
+    held_box_max_tilt_deg: 50.0
+    # Grasp-leg companion (2026-09-20): checked right after CLOSE_GRIPPER
+    # while the box still rests on the riser -- the flat-lying box's -Z
+    # must point straight down; a larger angle means the close-kick
+    # rotated it, and the grasp aborts (box released back onto the riser)
+    # so the task's retry loop can re-grasp. Same 30 deg as the
+    # pre-release gate: a looser gate created a deadband where boxes passed
+    # here but failed at release (e2e10_task2_retry runs 7/10).
+    # 30 -> 20 deg (2026-10-14, measured v13): the box twist measured at the
+    # wall (24-34 deg on the far-pair long swings, 0-14 deg on the short
+    # ones) SEEDS at the grasp close and accumulates with carry distance
+    # (PhysX point contacts have no torsional friction). The 23-deg weld
+    # gate rejects >23 deg anyway, so accepting 20-30 deg tilts into the
+    # carry only wastes a cycle -- reject at the seed and re-grasp while
+    # the box is still on the riser.
+    grasp_kick_max_tilt_deg: 20.0
+    # Scout->arm TF z correction (2026-09-20, smoke9-measured): the stage's
+    # sensor_cam TF hangs under a base_link that name-collides with the arm
+    # planning frame, so raw lookups return SCOUT-frame z (riser box 0.310)
+    # while the planner works in the ARM frame (riser box 0.019 = 0.310 -
+    # this). Planning with the raw TF z made pregrasp unplannable.
+    arm_mount_height: 0.29101
+    # Scout->arm TF x/y correction (2026-10-13, platform_layout_smoke run
+    # 1-measured; reworked 2026-10-14 for the corrected platform
+    # orientation): the real-robot platform layout moved the wall stage's
+    # arm FORWARD to scout x=+0.06 (build_wall_stage.py
+    # ARM_MOUNT_PLATFORM_OFFSET_X; mounting plate rear edge 19.5cm from the
+    # platform rear edge, plate 8cm deep -> plate center +0.06). Raw TF
+    # lookups then returned scout-frame x/y, and the grasp actual-position
+    # override re-targeted the near box to its scout x instead of its true
+    # arm-frame value -- TCP goal inside the arm's near dead zone and OMPL
+    # failed 12/12 with "unable to sample any valid states for goal tree"
+    # (deterministic, measured at the +0.11 predecessor layout). Same
+    # name-collision mechanism as arm_mount_height above. Leave at 0.0 for
+    # stages with the arm at scout x=0 (pick-and-delivery's
+    # build_demo_stage.py).
+    arm_mount_x: 0.06
+    arm_mount_y: 0.0
+    # Realism pass (2026-09-21): model the carried box as an
+    # AttachedCollisionObject (PlanningScene diff on /piper/planning_scene)
+    # from post-grasp to OPEN_GRIPPER -- the planner then keeps the box's
+    # corners off the wall, which is what allows the release point to move
+    # to ~2.5cm face gap (see wall_mount_task.py's _WALL_X comment) now
+    # that MAGNET_ATTRACT_RANGE is a realistic 0.03 m.
+    attach_carried_box: true
+    carried_box_size_x: 0.08
+    carried_box_size_y: 0.035
+    carried_box_size_z: 0.04
+    # Contact-placement press dwell (2026-09-22, batch-5 measured): hold
+    # the arm still at the press pose for this long BEFORE opening the
+    # fingers, so the box comes to rest against the wall (safe under the
+    # contact-triggered force law: 15% force while unpressed).
+    press_dwell_time: 1.5
+    # Contact-holddown engage press (2026-09-23): the magnet only exists
+    # on wall contact, so after the position is confirmed the arm presses
+    # this far into the wall to engage it (the "一按" of the place flow).
+    # 0.03 -> 0.06 (2026-10-14, measured on the corrected layout): the box
+    # hangs ~4.5cm behind the TCP along the tilted fingertip axis, so at
+    # the place pose its bottom sits ~5.5cm short of the wall face while
+    # MAGNET_ATTRACT_RANGE is a 6mm CONTACT threshold -- a 0.03 press left
+    # the bottom 3.1cm from the face (v9: 3 of 4 boxes never touched the
+    # wall and fell to its base; the weld engages only on contact). The
+    # press cartesian floors at 0.5 and a wall-blocked press is a tolerated
+    # warning (PRESS_TO_WALL), so the extra travel safely drives the box
+    # bottom into the face -- the magnet then takes the load before the
+    # fingers open. The residual wedge creep (box rides up the tilted
+    # fingers ~2.5cm during the press, observed v9) does not prevent the
+    # face contact and is bounded by the weld once engaged.
+    press_distance: 0.06
+    retreat_height: 0.12
+    # moveGripperToWidth()'s contact check (piper_manipulator_node.cpp) works
+    # by commanding a target DELIBERATELY narrower than the real object, so a
+    # correctly-positioned object always blocks the close before it reaches
+    # that target -- contact = actual_joint7 > target_joint7 + 0.0015.
+    # manipulation.yaml's grasp_width=0.040 (target_joint7=0.020 per finger)
+    # was tuned that way against the PEDESTAL cube's real stall width
+    # (~0.052m, i.e. per-finger ~0.026 -- see manipulation.yaml's own
+    # comment). The sensor-cam box is only 0.035m wide along the grip axis
+    # (confirmed via a live measurement of its actual rotated footprint --
+    # see build_wall_stage.py's box-rotation comment): a 0.040m commanded
+    # gap is WIDER than the object, so the fingers close to the full
+    # commanded target with the object just sitting loose in the slack --
+    # never blocked, never squeezed, contact never detected. This isn't a
+    # position/orientation bug -- confirmed directly via piper_manipulator's
+    # own "grasp diagnostics: actual EE pose" log line, which matched the
+    # commanded grasp_pose to sub-millimeter precision on a live run that
+    # still reported "closed without contact". 0.026 sits meaningfully
+    # inside the object's 0.035m width. First tried 0.026 (per-finger target
+    # 0.013), then tightened to 0.018 (per-finger target 0.009) chasing a
+    # LIFT_OBJECT "slip" -- which later turned out to have nothing to do
+    # with squeeze at all (the object was still bolted to the chassis by a
+    # riser-hold joint PhysX could never release; see physics_tuning.py's
+    # riser-hold HISTORY comment). 0.018 is kept: a live in-Isaac probe at
+    # exactly this width measured a firm stall (actual ~0.0188/finger, ~10N
+    # squeeze) that held a 43N pull, and the finger drive's maxForce cap
+    # (shared, ~20N) bounds the real squeeze force regardless of how deep a
+    # stall is commanded, so there is no crush-force risk.
+    # Anti-kick light squeeze REVERTED (2026-09-23 A/B3, e2e10_holddown_grip026
+    # vs slowclose2): 0.026 (roughly half the squeeze) measured WORSE -- kick
+    # rate 44% vs 35%, grasp success 46% vs 54%, COMPLETE 3/10 vs 4/10. The
+    # firmer 0.018 squeeze clamps the box earlier in the close and limits yaw
+    # before the diagonal-pinch self-lock; a light squeeze leaves it free to
+    # rotate longer. (0.026 had also been tried before and abandoned chasing
+    # a LIFT slip that was actually the riser-hold joint bug -- no lift slip
+    # reproduced at 0.026 this time either.)
+    grasp_width: 0.018
+    gripper_open: 0.04
+    # Opt-in cap on SRDF named open, used for grasp/release/error recovery.
+    # Total 65 mm leaves 3.67 mm below the confirmed real opening plateau.
+    gripper_named_open_max_width: 0.065
+    # Anti-kick slow close (2026-09-23 A/B, e2e10_holddown_final vs
+    # e2e10_holddown_slowclose): CLOSE_GRIPPER as a hand-timed joint ramp
+    # sent DIRECTLY to isaac_joint_bridge (moveGripperToWidthTimed) -- PhysX
+    # point contacts have no torsional friction and the full-speed close
+    # kicks the box ~90 deg 30-50% of attempts. Velocity-scaling the
+    # move_group request was tried first and measured DEAD (trajectory
+    # stayed 0.6s at any scaling, param confirmed loaded), so the ramp
+    # bypasses move_group. The fingers only travel ~1.2mm/finger from open
+    # (0.04) to box contact (stall ~0.0376) -- a "preclose to box+gap" stage
+    # was evaluated and dropped (open width already leaves only 2.5mm/side,
+    # preclose changes the pre-contact travel by <1mm). 4s = quasi-static
+    # ~0.3mm/s finger approach. 0 = legacy move_group close.
+    grasp_close_duration: 4.0
+    grasp_close_steps: 1
+    # Split gripper_pitch (see piper_manipulator.hpp's Params comment): the
+    # pedestal-tuned 0.4 rad works for NEITHER leg of this task once the
+    # riser cube / wall are modeled as real collision geometry, not just
+    # self-collision.
+    #   grasp_pitch: riser-corner grasp poses are IK-reachable+collision-free
+    #     (riser cube modeled) for pitch in [1.0, 1.4] rad at all 4 corners
+    #     (narrower, [1.1, 1.4], once the pregrasp approach backoff above is
+    #     included) -- 1.2 sits centered in that band with margin both ways.
+    #     1.45 was TRIED and REVERTED (2026-10-14, v12): the near-vertical
+    #     grasp itself probed CLEAN (ik_probe20) and the close came out
+    #     flatter than ever (guard settled 0.0343 vs the 0.035 box width),
+    #     BUT the pitch-1.45 place descend (MOVE_ARM_TO_PLACE) failed in
+    #     BOTH pose-goal OMPL and the seeded joint-goal fallback -- the
+    #     branch-continuation IK of the new orientation is not sampler-
+    #     reachable from the preplace-descended state. The place-side
+    #     wedge (horizontal press coupling into an upward box creep along
+    #     the 69deg-tilted fingers, measured v10: +2.5cm) therefore stays
+    #     mitigated by press_distance 0.06 + MAGNET_ATTRACT_RANGE 0.012,
+    #     not eliminated.
+    #   place_pitch: wall-target place poses (wall modeled as a real
+    #     CollisionObject, fingertip offset correctly applied) are
+    #     IK-reachable+collision-free at pitch=0.7, getting the object within
+    #     ~0.01-0.03m of the wall face -- comfortably inside
+    #     physics_tuning.py's MAGNET_ATTRACT_RANGE=0.03m, so no magnet
+    #     re-tuning was needed.
+    #   place_reorient (2026-09-13, measured): NEUTERS place_pitch entirely --
+    #     executePlace() overrides the place orientation with Ry(-90deg) *
+    #     grasp-orientation (carrying the flat-held box to vertical, magnet
+    #     face to the wall) and recomputes link6's position; place_pitch only
+    #     feeds the discarded orientation. The stab-ON E2E post-mortem
+    #     measured the 4 delivered boxes at 39.3/90/51.2/90 deg misalignment:
+    #     the 45-deg V-grip at grasp lets the box tumble in the fingers, a
+    #     flat box is REPELLED by the dipole magnet outside its capture cone
+    #     (probe: 90-deg flat at d=0.075 escaped), and a box jammed flat
+    #     against the wall welds crooked or never (weld gate now rejects
+    #     >15 deg, physics_tuning.py's WELD_MAX_MISALIGN_DEG). Verified by
+    #     the vertical_65 probe: a vertical box at magnet-face d=0.026 with
+    #     moment 11.7/range 0.08 is captured, pulled in, and welded at 9.7
+    #     deg in 0.6s.
+    grasp_pitch: 1.2
+    place_pitch: 0.7
+    # Snap the grasp approach yaw to the nearest multiple of pi -- {0, +-180}
+    #     -- so the jaws close parallel to the box's large faces (opening
+    #     axis along Y, straddling the 3.5cm width; the 8cm X width exceeds
+    #     the 4cm max gripper opening and cannot be straddled). See
+    #     piper_manipulator.hpp's grasp_yaw_snap_step for the measured
+    #     tumble evidence.
+    # Still loaded, but now the FALLBACK (see grasp_align_object_yaw below):
+    # used only when the box TF is unavailable or the box is not lying flat.
+    grasp_yaw_snap_step: 3.1415927
+    # Task 2c (2026-09-28, E group): derive the grasp approach yaw from the
+    # box's LIVE TF yaw instead of the axis-aligned snap -- the jaws close
+    # parallel to the box's ACTUAL edges at any heading.
+    # REJECTED 2026-09-28 (e2e10_align_yaw, 2/10 COMPLETE vs D-group 9/10):
+    # the boxes are AUTHORED yaw-rotated by their corner's radial atan2(y,x)
+    # (build_wall_stage.py's add_sensor_cam_objects -- each box's short face
+    # points tangentially), so box TF yaw == radial bearing, NOT ~0, and
+    # "align to the box yaw" silently became "approach along +-45/135 deg" --
+    # arm configurations the riser-corner pregrasp was never verified for
+    # (systematic MOVE_ARM_TO_PREGRASP status=6 controller timeouts at
+    # corners 3/4, contact misses; both COMPLETE runs still lost the
+    # corner-3 box mid-carry). Meanwhile the axis-aligned snap + slow close
+    # + rubber self-centers the 45-deg-authored box during the close
+    # (post-grasp skew median 3.0 deg, D-group) -- the yaw re-alignment is a
+    # FEATURE of the D config, and the axis snap is what the live IK sweep
+    # actually verified. The failure mode E was aimed at (kick-rotated
+    # re-grasp chains, D run 7) is real but rare (1/10 runs); the code stays
+    # available behind this flag, default OFF.
+    grasp_align_object_yaw: false
+    place_reorient: true
+    min_cartesian_fraction: 0.98
+    velocity_scaling: 0.2
+    acceleration_scaling: 0.2
+    lift_velocity_scaling: 0.08
+    lift_acceleration_scaling: 0.08
+    # Was briefly 0.5s as a diagnostic for the LIFT_OBJECT slip (testing
+    # whether PhysX needed extra ticks after contact detection to build
+    # squeeze force). Disproven -- the slip's real cause was the riser-hold
+    # joints never actually releasing in PhysX (articulation-anchored
+    # FixedJoints ignore runtime disable/remove AND breakForce; see
+    # docs/pick_and_delivery_report.md's wall-mount addendum). The grip
+    # itself measured ~10N squeeze holding a 43N pull in a live probe, so no
+    # settle pause is needed; the param stays available as a general knob.
+    post_grasp_settle_time: 0.0   # s
+    # Pause after OPEN_GRIPPER, before RETREAT_ARM -- see piper_manipulator.
+    # hpp's Params::release_settle_time comment. A live run's joint telemetry
+    # caught the magnet yanking the just-released box against the
+    # still-opening fingers (joint7 pried 0.019 -> 0.131) and the retreat
+    # then dragging it into the arm's elbow links, from which it never
+    # reached the wall. 1.5s lets the magnet finish the capture (it starts
+    # ~4.5cm out, crosses that in well under a second at full force) before
+    # the arm moves back up through the box's airspace.
+    release_settle_time: 1.5      # s
+    # No stow retract after the lift: STOW_OBJECT exists to clear the
+    # lidar's forward scan cone for the pedestal task's DRIVE_TO_DELIVERY
+    # leg -- this task never drives -- and from this task's twisted
+    # rear-corner lift poses the stow swing to 'zero' physically knocks the
+    # held box out of the gripper (MoveIt doesn't model the grasped object;
+    # observed on 3 consecutive corner-3 runs, incl. joint7 pried 11cm past
+    # its limit). See piper_manipulator.hpp's stow_after_lift comment.
+    stow_after_lift: false
+    planning_time: 5.0
+    planning_attempts: 10

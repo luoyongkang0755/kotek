@@ -1,0 +1,993 @@
+diff --git a/src/kotek_teleop/kotek_teleop/piper_leader_node.py b/src/kotek_teleop/kotek_teleop/piper_leader_node.py
+--- a/src/kotek_teleop/kotek_teleop/piper_leader_node.py
++++ b/src/kotek_teleop/kotek_teleop/piper_leader_node.py
+@@ -44,6 +44,10 @@
+ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+ from sensor_msgs.msg import JointState
+ from std_msgs.msg import Bool
++from std_srvs.srv import Trigger
++from nav_msgs.msg import Odometry
++from geometry_msgs.msg import Twist
++from kotek_teleop.bag_replay import Replay, Sample, load_mcap
+ 
+ from kotek_teleop.contact_estimator import ContactEstimator, ContactParams
+ from kotek_teleop.haptic_law import HapticInputs, HapticLaw, HapticParams
+@@ -86,6 +90,36 @@
+ 
+     def __init__(self):
+         super().__init__('piper_leader_node')
++
++        # Bag playback is opt-in; leader behavior remains the default.
++        self.declare_parameter('input_mode', 'leader')
++        self.declare_parameter('bag_path', '')
++        self.declare_parameter('bag_topic', '/piper/joint_states')
++        self.declare_parameter('bag_mapping_confirmed', False)
++        self.declare_parameter('bag_speed_scale', 0.25)
++        self.declare_parameter('bag_joint_tolerance_rad', 0.03)
++        self.declare_parameter('bag_width_tolerance_m', 0.003)
++        self.declare_parameter('bag_feedback_stale_s', 0.25)
++        self.declare_parameter('bag_max_tick_s', 0.1)
++        self.declare_parameter('bag_tracking_timeout_s', 5.0)
++        self.declare_parameter('bag_odom_topic', '/odom')
++        self.declare_parameter('bag_odom_stale_s', 0.5)
++        self.declare_parameter('bag_base_translation_m', 0.005)
++        self.declare_parameter('bag_base_rotation_rad', 0.01)
++        self.declare_parameter('bag_base_linear_m_s', 0.005)
++        self.declare_parameter('bag_base_angular_rad_s', 0.005)
++        self._input_mode = str(self.get_parameter('input_mode').value)
++        if self._input_mode not in ('leader', 'bag'):
++            raise ValueError('input_mode must be leader or bag')
++        self._bag_mode = self._input_mode == 'bag'
++        self._replay = None
++        self._bag_actual = None
++        self._bag_actual_time = None
++        self._bag_estop_seen = False
++        self._bag_odom = None
++        self._bag_odom_time = None
++        self._bag_base_anchor = None
++        self._bag_last_state = 'idle'
+ 
+         self.declare_parameter('can_channel', 'can0')
+         self.declare_parameter('isaac_command_topic', '/isaac_joint_commands')
+@@ -188,6 +222,31 @@
+             self._cmd_topic = self._isaac_command_topic
+             self._state_topic = self._isaac_state_topic
+ 
++        if self._bag_mode:
++            if not self._real or self._haptics_enabled_param:
++                raise ValueError('bag input requires arm_target=real and haptics disabled')
++            if not bool(self.get_parameter('bag_mapping_confirmed').value):
++                raise ValueError('confirm sim axes, gripper mapping and scene before bag execution')
++            if not 1 <= self._real_speed_percent <= 100:
++                raise ValueError('bag mode requires explicit MOVE-J speed in 1..100')
++            positive = ('bag_feedback_stale_s', 'bag_odom_stale_s',
++                        'bag_base_translation_m', 'bag_base_rotation_rad',
++                        'bag_base_linear_m_s', 'bag_base_angular_rad_s')
++            for name in positive:
++                value = float(self.get_parameter(name).value)
++                if not math.isfinite(value) or value <= 0:
++                    raise ValueError(f'{name} must be finite and positive')
++            trajectory = load_mcap(str(self.get_parameter('bag_path').value),
++                                   str(self.get_parameter('bag_topic').value))
++            trajectory.validate_real()
++            self._replay = Replay(
++                trajectory,
++                float(self.get_parameter('bag_speed_scale').value),
++                float(self.get_parameter('bag_joint_tolerance_rad').value),
++                float(self.get_parameter('bag_width_tolerance_m').value),
++                float(self.get_parameter('bag_max_tick_s').value),
++                float(self.get_parameter('bag_tracking_timeout_s').value))
++
+         fc = float(self.get_parameter('lowpass_fc_hz').value)
+         self._arm_filters = {name: OnePoleLowPass(fc) for name in ARM_JOINT_NAMES}
+         self._gripper_filter = OnePoleLowPass(fc)
+@@ -206,25 +265,28 @@
+         self._anchor_ok = False      # set by _reanchor_to_sim_state
+         self._first_follow_tick = True
+ 
+-        if C_PiperInterface_V2 is None:
+-            raise RuntimeError(
+-                'piper_sdk is not importable -- this node must run inside the '
+-                'kotek_ws:jazzy container (installed via docker/Dockerfile), not '
+-                'on the bare host.')
+-
+-        # judge_flag=False: C_PiperInterface_V2's default bitrate check reads
+-        # sysfs paths that do not exist inside the container (verified this
+-        # session -- ValueError: "CAN port can0 bitrate is (CAN_BITRATE_ERR...
+-        # FileNotFoundError...)"). The raw AF_CAN socket itself works fine
+-        # from the container (also verified); only that validation is broken
+-        # in this environment, so we skip it and rely on can_activate.sh
+-        # having already configured can0 at 1Mbit on the host.
+-        self._piper = C_PiperInterface_V2(self._can_channel, judge_flag=False)
+-        self._piper.ConnectPort()
+-        self.get_logger().info(f'connected to Piper leader arm on {self._can_channel}')
++        self._piper = None
++        if not self._bag_mode:
++            if C_PiperInterface_V2 is None:
++                raise RuntimeError(
++                    'piper_sdk is not importable -- this node must run inside the '
++                    'kotek_ws:jazzy container (installed via docker/Dockerfile), not '
++                    'on the bare host.')
++
++            # judge_flag=False: C_PiperInterface_V2's default bitrate check reads
++            # sysfs paths that do not exist inside the container (verified this
++            # session -- ValueError: "CAN port can0 bitrate is (CAN_BITRATE_ERR...
++            # FileNotFoundError...)"). The raw AF_CAN socket itself works fine
++            # from the container (also verified); only that validation is broken
++            # in this environment, so we skip it and rely on can_activate.sh
++            # having already configured can0 at 1Mbit on the host.
++            self._piper = C_PiperInterface_V2(self._can_channel, judge_flag=False)
++            self._piper.ConnectPort()
++            self.get_logger().info(f'connected to Piper leader arm on {self._can_channel}')
+ 
+         self._cmd_pub = self.create_publisher(JointState, self._cmd_topic, 10)
+-        self._check_no_competing_publisher()
++        if not self._check_no_competing_publisher() and self._bag_mode:
++            raise RuntimeError('bag input refuses a competing arm publisher')
+         state_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
+         self.create_subscription(
+             JointState, self._state_topic,
+@@ -249,6 +311,14 @@
+                                reliability=ReliabilityPolicy.RELIABLE,
+                                durability=DurabilityPolicy.TRANSIENT_LOCAL)
+         self.create_subscription(Bool, '/teleop/estop', self._on_estop, estop_qos)
++
++        if self._bag_mode:
++            self.create_subscription(
++                Odometry, str(self.get_parameter('bag_odom_topic').value),
++                self._on_bag_odom, state_qos)
++            self.create_subscription(Twist, '/cmd_vel', self._on_bag_cmd_vel, 10)
++            self.create_service(Trigger, '~/bag_start', self._bag_start)
++            self.create_service(Trigger, '~/bag_abort', self._bag_abort)
+ 
+         self._haptic_law = None
+         self._contact_torque = tuple([0.0] * 6)
+@@ -412,6 +482,21 @@
+             self._sim_arm_state[name] = position
+ 
+     def _on_real_state(self, msg: JointState):
++        if self._bag_mode:
++            # Only a complete *single* new message refreshes feedback freshness.
++            self._bag_actual = None
++            if (len(msg.name) == len(msg.position)
++                    and len(set(msg.name)) == len(msg.name)
++                    and len(msg.position) > REAL_GRIPPER_INDEX
++                    and msg.name[REAL_GRIPPER_INDEX] == 'gripper'):
++                positions = dict(zip(msg.name, msg.position))
++                if all(name in positions for name in ARM_JOINT_NAMES):
++                    joints = tuple(joint_states_single_to_real_rad(positions[name])
++                                   for name in ARM_JOINT_NAMES)
++                    width = float(msg.position[REAL_GRIPPER_INDEX])
++                    if all(math.isfinite(x) for x in joints + (width,)):
++                        self._bag_actual = Sample(0.0, joints, width)
++                        self._bag_actual_time = time.monotonic()
+         # piper_ros /joint_states_single: joint1..joint6 in "driver radians"
+         # (0.017444 per degree), gripper width in metres positionally at [6].
+         for name, position in zip(msg.name, msg.position):
+@@ -462,6 +547,9 @@
+         self._deadman_last_msg_time = time.monotonic()
+ 
+     def _on_estop(self, msg: Bool):
++        self._bag_estop_seen = True
++        if self._replay is not None and msg.data:
++            self._replay.abort('estop')
+         was_active = self._estop_active
+         self._estop_active = bool(msg.data)
+         if self._estop_active and not was_active:
+@@ -542,6 +630,9 @@
+         self.get_logger().info('follow engaged: anchored ramp to current sim arm pose')
+ 
+     def _tick_follow(self):
++        if self._bag_mode:
++            self._tick_bag()
++            return
+         if self._estop_active:
+             # Latched e-stop: publish nothing. The follower (sim or real)
+             # holds its last target; the next deadman press re-anchors.
+@@ -583,12 +674,117 @@
+         msg.header.stamp = self.get_clock().now().to_msg()
+         self._cmd_pub.publish(msg)
+ 
++    def _on_bag_odom(self, msg):
++        p, q = msg.pose.pose.position, msg.pose.pose.orientation
++        v, w = msg.twist.twist.linear, msg.twist.twist.angular
++        values = (p.x, p.y, p.z, q.x, q.y, q.z, q.w,
++                  v.x, v.y, v.z, w.x, w.y, w.z)
++        self._bag_odom = None
++        norm = sum(x * x for x in (q.x, q.y, q.z, q.w))
++        if all(math.isfinite(x) for x in values) and abs(norm - 1.0) < 0.01:
++            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
++                             1 - 2 * (q.y * q.y + q.z * q.z))
++            self._bag_odom = (p.x, p.y, yaw, math.hypot(v.x, v.y), abs(w.z))
++            self._bag_odom_time = time.monotonic()
++
++    def _on_bag_cmd_vel(self, msg):
++        if self._replay.state not in ('ready', 'running', 'paused'):
++            return
++        values = (msg.linear.x, msg.linear.y, msg.linear.z,
++                  msg.angular.x, msg.angular.y, msg.angular.z)
++        if any(not math.isfinite(x) or x != 0 for x in values):
++            self._replay.abort('nonzero base command during parked-arm replay')
++
++    def _bag_feedback(self, now):
++        age = float(self.get_parameter('bag_feedback_stale_s').value)
++        if self._bag_actual_time is None or now - self._bag_actual_time > age:
++            return None
++        return self._bag_actual
++
++    def _bag_base_ok(self, now):
++        if self._bag_odom is None or self._bag_odom_time is None:
++            return False
++        if now - self._bag_odom_time > float(self.get_parameter('bag_odom_stale_s').value):
++            return False
++        x, y, yaw, linear, angular = self._bag_odom
++        if (linear > float(self.get_parameter('bag_base_linear_m_s').value)
++                or angular > float(self.get_parameter('bag_base_angular_rad_s').value)):
++            return False
++        if self._bag_base_anchor is not None:
++            ax, ay, heading = self._bag_base_anchor
++            angle = abs(math.atan2(math.sin(yaw - heading), math.cos(yaw - heading)))
++            if (math.hypot(x - ax, y - ay)
++                    > float(self.get_parameter('bag_base_translation_m').value)
++                    or angle > float(self.get_parameter('bag_base_rotation_rad').value)):
++                return False
++        return True
++
++    def _bag_start(self, request, response):
++        del request
++        now = time.monotonic()
++        try:
++            if self._deadman_held or self._deadman_stale():
++                raise ValueError('release deadman; fresh deadman signal required')
++            if not self._bag_estop_seen or self._estop_active:
++                raise ValueError('received clear estop state required')
++            if self.count_publishers(self._cmd_topic) != 1:
++                raise ValueError('competing arm publisher')
++            # Retain parked reference across abort/restart; base motion is not re-zeroed.
++            if not self._bag_base_ok(now):
++                raise ValueError('fresh stationary base odometry required')
++            self._replay.start(self._bag_feedback(now))
++            self._bag_base_anchor = self._bag_odom[:3]
++            response.success, response.message = True, 'ready; hold deadman to execute'
++        except ValueError as exc:
++            response.success, response.message = False, str(exc)
++        return response
++
++    def _bag_abort(self, request, response):
++        del request
++        self._replay.abort('operator abort; only future targets are inhibited')
++        response.success = True
++        response.message = 'aborted; last MOVE-J target may still be executing'
++        return response
++
++    def _tick_bag(self):
++        now = time.monotonic()
++        active = self._replay.state in ('ready', 'running', 'paused')
++        if active and (not self._bag_estop_seen or not self._bag_base_ok(now)
++                       or self.count_publishers(self._cmd_topic) != 1):
++            self._replay.abort('base moved/stale, unknown estop, or publisher conflict')
++        was_running = self._replay.state == 'running'
++        target = self._replay.step(
++            now, self._deadman_held and not self._deadman_stale(),
++            self._estop_active, self._bag_feedback(now))
++        if target is not None:
++            if not was_running:
++                # Reuse the same follower-pose anchor as leader mode.
++                self._reanchor_to_sim_state()
++                if not self._anchor_ok:
++                    self._replay.abort('could not anchor follower pose')
++                    return
++                dt = 1.0 / self._command_rate
++            else:
++                dt = now - self._last_tick_t
++            self._last_tick_t = now
++            msg = self._process_real_target(target.joints, target.width_m, dt)
++            msg.header.stamp = self.get_clock().now().to_msg()
++            self._cmd_pub.publish(msg)
++        if self._replay.state != self._bag_last_state:
++            self.get_logger().info(
++                f'bag state={self._replay.state} t={self._replay.elapsed:.3f}: '
++                f'{self._replay.reason}')
++            self._bag_last_state = self._replay.state
++
+     def _follow_real(self, raws, width: float, dt: float) -> JointState:
+         """Leader raw feedback -> /joint_ctrl_single for the piper_ros driver
+         (see leader_mapping's REAL section for the driver contract)."""
++        joints = tuple(leader_joint_raw_to_real_rad(raw) for raw in raws)
++        return self._process_real_target(joints, width, dt)
++
++    def _process_real_target(self, joints, width: float, dt: float) -> JointState:
+         positions = []
+-        for name, raw in zip(ARM_JOINT_NAMES, raws):
+-            raw_rad = leader_joint_raw_to_real_rad(raw)
++        for name, raw_rad in zip(ARM_JOINT_NAMES, joints):
+             filtered = self._arm_filters[name].step(raw_rad, dt)
+             clamped = clamp_real_joint(name, filtered)
+             if clamped.clamped:
+diff --git a/src/kotek_teleop/kotek_teleop/bag_replay.py b/src/kotek_teleop/kotek_teleop/bag_replay.py
+new file mode 100644
+--- /dev/null
++++ b/src/kotek_teleop/kotek_teleop/bag_replay.py
+@@ -0,0 +1,222 @@
++"""Offline bag decoding and ROS-free replay state; never publishes commands."""
++
++from bisect import bisect_right
++from dataclasses import dataclass
++import json
++import math
++
++from .leader_mapping import ARM_JOINT_NAMES, GRIPPER_MAX_WIDTH_M, clamp_real_joint
++
++
++@dataclass(frozen=True)
++class Sample:
++    """A target in true radians and metres at relative simulation time."""
++
++    time_s: float
++    joints: tuple
++    width_m: float
++
++
++class Trajectory:
++    """Validate complete named JointState records before any execution."""
++
++    def __init__(self, records):
++        self.samples = []
++        self.duplicates = 0
++        first = previous = previous_values = None
++        required = tuple(ARM_JOINT_NAMES) + ('joint7', 'joint8')
++        for stamp, names, positions in records:
++            if len(names) != len(positions) or len(set(names)) != len(names):
++                raise ValueError('invalid or duplicate joint names')
++            by_name = dict(zip(names, positions))
++            if any(name not in by_name for name in required):
++                raise ValueError('missing arm or finger joint')
++            values = tuple(float(by_name[name]) for name in required)
++            if not all(math.isfinite(value) for value in values):
++                raise ValueError('nonfinite joint position')
++            if previous is not None and stamp < previous:
++                raise ValueError('backward simulation timestamp')
++            if previous == stamp:
++                if values != previous_values:
++                    raise ValueError('conflicting duplicate timestamp')
++                self.duplicates += 1
++                continue
++            if first is None:
++                first = stamp
++            self.samples.append(Sample((stamp - first) / 1e9, values[:6],
++                                       values[6] - values[7]))
++            previous, previous_values = stamp, values
++        if len(self.samples) < 2 or self.samples[-1].time_s <= 0:
++            raise ValueError('trajectory requires at least two distinct timestamps')
++        self.times = [sample.time_s for sample in self.samples]
++        self.duration = self.times[-1]
++
++    def validate_real(self):
++        """Reject changed trajectories instead of silently clipping their shape."""
++        for index, sample in enumerate(self.samples):
++            for name, value in zip(ARM_JOINT_NAMES, sample.joints):
++                if clamp_real_joint(name, value).clamped:
++                    raise ValueError(f'sample {index}: {name} outside station limits: {value}')
++            if not 0 <= sample.width_m <= GRIPPER_MAX_WIDTH_M:
++                raise ValueError(f'sample {index}: gripper width outside limits: {sample.width_m}')
++
++    def target_at(self, elapsed):
++        """Interpolate using simulation time, never bag receipt wall time."""
++        if elapsed <= 0:
++            return self.samples[0]
++        if elapsed >= self.duration:
++            return self.samples[-1]
++        index = bisect_right(self.times, elapsed) - 1
++        a, b = self.samples[index:index + 2]
++        ratio = (elapsed - a.time_s) / (b.time_s - a.time_s)
++        return Sample(elapsed, tuple(x + ratio * (y - x)
++                                     for x, y in zip(a.joints, b.joints)),
++                      a.width_m + ratio * (b.width_m - a.width_m))
++
++
++def load_mcap(path, topic='/piper/joint_states'):
++    """Read MCAP directly: Jazzy metadata v9 is not parseable by Humble."""
++    import rosbag2_py
++    from rclpy.serialization import deserialize_message
++    from sensor_msgs.msg import JointState
++
++    reader = rosbag2_py.SequentialReader()
++    reader.open(rosbag2_py.StorageOptions(uri=str(path), storage_id='mcap'),
++                rosbag2_py.ConverterOptions('cdr', 'cdr'))
++    types = {item.name: item.type for item in reader.get_all_topics_and_types()}
++    if types.get(topic) != 'sensor_msgs/msg/JointState':
++        raise ValueError('requested topic is missing or is not JointState')
++
++    def records():
++        while reader.has_next():
++            name, data, _ = reader.read_next()
++            if name == topic:
++                msg = deserialize_message(data, JointState)
++                stamp = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
++                yield stamp, msg.name, msg.position
++
++    return Trajectory(records())
++
++
++class Replay:
++    """Explicit start, pause without catch-up, latched abort and feedback gating."""
++
++    def __init__(self, trajectory, speed, joint_tolerance, width_tolerance,
++                 max_tick_s, tracking_timeout_s):
++        values = (speed, joint_tolerance, width_tolerance, max_tick_s, tracking_timeout_s)
++        if not all(math.isfinite(x) and x > 0 for x in values) or speed > 1:
++            raise ValueError('replay parameters must be positive; speed must be <= 1')
++        self.trajectory = trajectory
++        self.speed = speed
++        self.joint_tolerance = joint_tolerance
++        self.width_tolerance = width_tolerance
++        self.max_tick_s = max_tick_s
++        self.tracking_timeout_s = tracking_timeout_s
++        self.state = 'idle'
++        self.reason = ''
++        self.elapsed = 0.0
++        self.last_now = None
++        self.lag_since = None
++
++    def matches(self, actual, target):
++        """Missing, nonfinite or mismatched feedback never authorizes progress."""
++        if actual is None:
++            return False
++        values = actual.joints + (actual.width_m,)
++        return (len(actual.joints) == 6 and all(math.isfinite(x) for x in values)
++                and all(abs(x - y) <= self.joint_tolerance
++                        for x, y in zip(actual.joints, target.joints))
++                and abs(actual.width_m - target.width_m) <= self.width_tolerance)
++
++    def start(self, actual):
++        """Requires a separate explicit request; never moves to the first pose."""
++        if self.state in ('ready', 'running', 'paused'):
++            raise ValueError('replay already active')
++        if not self.matches(actual, self.trajectory.samples[0]):
++            raise ValueError('real arm does not match bag start pose')
++        self.elapsed = 0.0
++        self.last_now = self.lag_since = None
++        self.state, self.reason = 'ready', ''
++
++    def abort(self, reason):
++        """Abort remains latched until an explicit start request passes checks."""
++        self.state, self.reason = 'aborted', reason
++        self.last_now = None
++
++    def pause(self):
++        """Freeze time; elapsed wall time while released is never accumulated."""
++        if self.state in ('ready', 'running', 'paused'):
++            self.state = 'paused'
++        self.last_now = self.lag_since = None
++
++    def step(self, now, allowed, estop, actual):
++        """Return at most one candidate target, behind the node's safety gates."""
++        if estop:
++            self.abort('estop')
++        if self.state in ('idle', 'aborted', 'complete'):
++            return None
++        if actual is None:
++            self.abort('missing or stale feedback')
++            return None
++        if not allowed:
++            self.pause()
++            return None
++        target = self.trajectory.target_at(self.elapsed)
++        if self.state in ('ready', 'paused'):
++            if not self.matches(actual, target):
++                self.abort('resume pose mismatch')
++                return None
++            self.state, self.last_now = 'running', now
++            return target
++        dt = now - self.last_now
++        self.last_now = now
++        if not 0 <= dt <= self.max_tick_s:
++            self.abort('control scheduling gap')
++            return None
++        if not self.matches(actual, target):
++            if self.lag_since is None:
++                self.lag_since = now
++            if now - self.lag_since > self.tracking_timeout_s:
++                self.abort('tracking timeout')
++                return None
++            return target  # retain target; do not advance gripper or trajectory
++        self.lag_since = None
++        if self.elapsed >= self.trajectory.duration:
++            self.state = 'complete'
++            return None
++        self.elapsed = min(self.trajectory.duration, self.elapsed + dt * self.speed)
++        return self.trajectory.target_at(self.elapsed)
++
++
++def main():
++    """Inspect without rclpy.init, CAN access, subscriptions or publishers."""
++    import argparse
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('mcap')
++    parser.add_argument('--topic', default='/piper/joint_states')
++    args = parser.parse_args()
++    trajectory = load_mcap(args.mcap, args.topic)
++    error = None
++    try:
++        trajectory.validate_real()
++    except ValueError as exc:
++        error = str(exc)
++    print(json.dumps({
++        'samples': len(trajectory.samples), 'duplicates': trajectory.duplicates,
++        'duration_s': trajectory.duration,
++        'first': trajectory.samples[0].__dict__,
++        'last': trajectory.samples[-1].__dict__,
++        'joint_ranges_rad': [(min(s.joints[i] for s in trajectory.samples),
++                              max(s.joints[i] for s in trajectory.samples))
++                             for i in range(6)],
++        'width_range_m': [min(s.width_m for s in trajectory.samples),
++                          max(s.width_m for s in trajectory.samples)],
++        'real_limit_error': error,
++        'hardware_execution_validated': False,
++    }, indent=2))
++    if error:
++        raise SystemExit(2)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/src/kotek_teleop/test/test_bag_replay.py b/src/kotek_teleop/test/test_bag_replay.py
+new file mode 100644
+--- /dev/null
++++ b/src/kotek_teleop/test/test_bag_replay.py
+@@ -0,0 +1,131 @@
++"""Replay math and interlocks without ROS nodes, CAN or publishers."""
++
++import math
++
++import pytest
++
++from kotek_teleop.bag_replay import Replay, Sample, Trajectory
++
++
++NAMES = [f'joint{i}' for i in range(1, 9)]
++
++
++def trajectory():
++    return Trajectory([
++        (0, NAMES, [0.0] * 6 + [0.02, -0.02]),
++        (1000000000, NAMES, [0.1] + [0.0] * 5 + [0.03, -0.03]),
++    ])
++
++
++def replay():
++    return Replay(trajectory(), 0.5, 0.03, 0.003, 0.2, 1.0)
++
++
++def test_name_mapping_and_identical_duplicates():
++    values = [0.0] * 6 + [0.02, -0.02]
++    t = Trajectory([(0, NAMES, values), (0, NAMES[::-1], values[::-1]),
++                    (10, NAMES, values)])
++    assert t.duplicates == 1
++    assert t.samples[0].width_m == 0.04
++
++
++@pytest.mark.parametrize('records', [
++    [(0, NAMES, [0.0] * 8), (0, NAMES, [0.1] * 8)],
++    [(1, NAMES, [0.0] * 8), (0, NAMES, [0.0] * 8)],
++    [(0, NAMES, [math.nan] * 8)],
++    [(0, NAMES[:-1], [0.0] * 7)],
++    [(0, ['joint1'] * 8, [0.0] * 8)],
++])
++def test_bad_records_rejected(records):
++    with pytest.raises(ValueError):
++        Trajectory(records)
++
++
++def test_interpolation_and_real_limit_rejection():
++    t = trajectory()
++    t.validate_real()
++    assert t.target_at(0.5).joints[0] == pytest.approx(0.05)
++    assert t.target_at(0.5).width_m == pytest.approx(0.05)
++    bad = Trajectory([(0, NAMES, [9.0] * 8), (1, NAMES, [9.0] * 8)])
++    with pytest.raises(ValueError, match='outside station limits'):
++        bad.validate_real()
++
++
++def test_start_rejects_mismatched_or_missing_feedback():
++    r = replay()
++    for actual in (None, Sample(0, (1.0,) * 6, 0.04)):
++        with pytest.raises(ValueError):
++            r.start(actual)
++
++
++def test_pause_freezes_progress_and_no_catchup():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    r.step(1.0, True, False, actual)
++    target = r.step(1.1, True, False, actual)
++    elapsed = r.elapsed
++    assert r.step(1.2, False, False, target) is None
++    assert r.step(100.0, False, False, target) is None
++    r.step(200.0, True, False, target)
++    assert r.elapsed == elapsed
++    r.step(200.1, True, False, target)
++    assert r.elapsed == pytest.approx(elapsed + 0.05)
++
++
++def test_estop_latches_abort_until_explicit_start():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    assert r.step(1, True, True, actual) is None
++    assert r.state == 'aborted'
++    assert r.step(2, True, False, actual) is None
++    r.start(actual)
++    assert r.state == 'ready'
++
++
++def test_missing_feedback_and_scheduling_gap_abort():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    r.step(1, True, False, actual)
++    assert r.step(2, True, False, actual) is None
++    assert r.state == 'aborted'
++    r.start(actual)
++    assert r.step(3, True, False, None) is None
++    assert r.state == 'aborted'
++
++
++def test_resume_mismatch_aborts():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    r.step(1, True, False, actual)
++    r.step(1.1, False, False, actual)
++    assert r.step(2, True, False, Sample(0, (1.0,) * 6, 0.04)) is None
++    assert r.state == 'aborted'
++
++
++def test_tracking_lag_freezes_trajectory_and_times_out():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    r.step(0, True, False, actual)
++    for i in range(1, 20):
++        r.step(i * 0.1, True, False, actual)
++    assert r.state == 'aborted'
++    assert r.elapsed < 0.5
++
++
++def test_completion_requires_actual_final_pose_and_does_not_loop():
++    r = replay()
++    actual = r.trajectory.samples[0]
++    r.start(actual)
++    r.step(0, True, False, actual)
++    for i in range(1, 30):
++        target = r.step(i * 0.1, True, False, actual)
++        if target is not None:
++            actual = target
++    assert r.state == 'complete'
++    assert r.elapsed == r.trajectory.duration
++    assert r.step(10, True, False, actual) is None
+diff --git a/src/kotek_teleop/test/test_bag_node.py b/src/kotek_teleop/test/test_bag_node.py
+new file mode 100644
+--- /dev/null
++++ b/src/kotek_teleop/test/test_bag_node.py
+@@ -0,0 +1,98 @@
++"""Exercise node bag integration on a plain object: no ROS init or hardware."""
++
++from types import SimpleNamespace
++from unittest.mock import Mock
++
++from kotek_teleop.bag_replay import Replay, Trajectory
++from kotek_teleop.piper_leader_node import PiperLeaderNode
++
++
++def fixture_node():
++    names = [f'joint{i}' for i in range(1, 9)]
++    t = Trajectory([(0, names, [0.0] * 6 + [0.02, -0.02]),
++                    (1000000000, names, [0.1] + [0.0] * 5 + [0.02, -0.02])])
++    n = SimpleNamespace()
++    n._replay = Replay(t, 0.25, 0.03, 0.003, 0.1, 5)
++    n._replay.start(t.samples[0])
++    n._bag_estop_seen = True
++    n._bag_base_ok = lambda now: True
++    n.count_publishers = lambda topic: 1
++    n._cmd_topic = '/unused'
++    n._deadman_held = True
++    n._deadman_stale = lambda: False
++    n._estop_active = False
++    n._bag_feedback = lambda now: t.samples[0]
++    n._command_rate = 100
++    n._anchor_ok = True
++    n._reanchor_to_sim_state = Mock()
++    n._process_real_target = Mock(return_value=SimpleNamespace(header=SimpleNamespace()))
++    n.get_clock = lambda: SimpleNamespace(
++        now=lambda: SimpleNamespace(to_msg=lambda: 'fake stamp'))
++    n._cmd_pub = Mock()
++    n._bag_last_state = 'idle'
++    n.get_logger = lambda: Mock()
++    return n
++
++
++def test_deadman_release_prevents_publish():
++    n = fixture_node()
++    n._deadman_held = False
++    PiperLeaderNode._tick_bag(n)
++    n._cmd_pub.publish.assert_not_called()
++    assert n._replay.state == 'paused'
++
++
++def test_estop_prevents_publish_and_latches():
++    n = fixture_node()
++    n._estop_active = True
++    PiperLeaderNode._tick_bag(n)
++    n._cmd_pub.publish.assert_not_called()
++    assert n._replay.state == 'aborted'
++
++
++def test_conflicting_publisher_prevents_publish():
++    n = fixture_node()
++    n.count_publishers = lambda topic: 2
++    PiperLeaderNode._tick_bag(n)
++    n._cmd_pub.publish.assert_not_called()
++    assert n._replay.state == 'aborted'
++
++
++def test_moved_or_stale_base_prevents_publish():
++    n = fixture_node()
++    n._bag_base_ok = lambda now: False
++    PiperLeaderNode._tick_bag(n)
++    n._cmd_pub.publish.assert_not_called()
++    assert n._replay.state == 'aborted'
++
++
++def test_stale_arm_feedback_prevents_publish():
++    n = fixture_node()
++    n._bag_feedback = lambda now: None
++    PiperLeaderNode._tick_bag(n)
++    n._cmd_pub.publish.assert_not_called()
++    assert n._replay.state == 'aborted'
++
++
++def test_allowed_target_uses_shared_processing_and_publisher():
++    n = fixture_node()
++    PiperLeaderNode._tick_bag(n)
++    n._reanchor_to_sim_state.assert_called_once()
++    n._process_real_target.assert_called_once_with((0.0,) * 6, 0.04, 0.01)
++    n._cmd_pub.publish.assert_called_once()
++
++
++def test_base_command_aborts_active_replay():
++    n = fixture_node()
++    msg = SimpleNamespace(linear=SimpleNamespace(x=0.1, y=0.0, z=0.0),
++                          angular=SimpleNamespace(x=0.0, y=0.0, z=0.0))
++    PiperLeaderNode._on_bag_cmd_vel(n, msg)
++    assert n._replay.state == 'aborted'
++
++
++def test_real_input_does_not_reconvert_bag_radians():
++    # Leader raw conversion is applied only in the leader branch.
++    n = SimpleNamespace(_process_real_target=Mock())
++    PiperLeaderNode._follow_real(n, (1000,) * 6, 0.04, 0.01)
++    joints = n._process_real_target.call_args.args[0]
++    assert 0.017 < joints[0] < 0.018
+diff --git a/config/bag_replay.yaml b/config/bag_replay.yaml
+new file mode 100644
+--- /dev/null
++++ b/config/bag_replay.yaml
+@@ -0,0 +1,28 @@
++# Opt-in profile for station's EXISTING piper_leader_node, never a second node.
++# Review with the station maintainer; this file is NOT loaded by the live service.
++piper_leader_node:
++  ros__parameters:
++    input_mode: bag
++    arm_target: real
++    haptics_enabled: false
++    require_deadman_for_follow: true
++    # Must be confirmed after checking sim/real axes, finger geometry and scene.
++    # False deliberately prevents starting a hardware-output node accidentally.
++    bag_mapping_confirmed: false
++    # Place data under the station's existing /lab mount; do not add privileges.
++    bag_path: /lab/experiments/mobile_hiveboard/data/arm_bags/pick_place_01/pick_place_01_0.mcap
++    bag_topic: /piper/joint_states
++    bag_speed_scale: 0.25        # simulation seconds per active wall-clock second
++    real_speed_percent: 10      # explicit MOVE-J speed; never the full-speed fallback
++    real_gripper_effort_nm: 1.0 # reuse station driver message constructor
++    bag_joint_tolerance_rad: 0.03 # initial/resume/tracking tolerance, ~1.7 degrees
++    bag_width_tolerance_m: 0.003 # jaw initial/resume/tracking tolerance, 3 mm
++    bag_feedback_stale_s: 0.25  # stale or malformed follower feedback aborts
++    bag_max_tick_s: 0.1         # scheduling gaps abort instead of making a large step
++    bag_tracking_timeout_s: 5.0 # freeze progress on lag, then abort if it persists
++    bag_odom_topic: /odom
++    bag_odom_stale_s: 0.5       # unknown base motion is not treated as parked
++    bag_base_translation_m: 0.005 # maximum translation from explicit start anchor
++    bag_base_rotation_rad: 0.01   # maximum yaw change from start anchor
++    bag_base_linear_m_s: 0.005    # require parked telemetry, allow sensor noise
++    bag_base_angular_rad_s: 0.005 # require parked telemetry, allow sensor noise
+diff --git a/docs/BAG_REPLAY.md b/docs/BAG_REPLAY.md
+new file mode 100644
+--- /dev/null
++++ b/docs/BAG_REPLAY.md
+@@ -0,0 +1,159 @@
++# Station bag replay: implementation and validation
++
++This change targets `/home/trs/station` on `trs@10.240.16.251`, not the
++simulation workspace's older `kotek_teleop`. The portable change is in
++`patches/station_bag_replay.patch`. It does not change the active compose
++command, restart services, enable motors, or send any arm/base command.
++
++## What changes
++
++`piper_leader_node` gains an opt-in `input_mode=bag`. `leader` remains the
++default. Bag targets enter the same real-target filtering, station limit,
++rate-limit, `build_joint_ctrl_single`, and publishing path as leader targets.
++The bag branch does not open the leader CAN port or apply raw-CAN unit
++conversion to recorded radians. Haptics must be disabled.
++
++`bag_replay.py` separates MCAP decoding, trajectory validation/interpolation,
++and a ROS-free replay state machine. `bag_inspect` reads the MCAP file directly
++without ROS initialization, CAN access, subscriptions or publishers. This
++avoids Humble's failure to parse the supplied Jazzy metadata v9/QoS layout.
++Original recordings are never rewritten.
++
++The state sequence is `idle -> ready -> running -> paused/complete`.
++Faults go to `aborted`. Startup never automatically starts a trajectory.
++An explicit `~/bag_start` request is required with a fresh released deadman,
++a received clear e-stop state, complete fresh follower feedback, matching
++first pose (including gripper), one arm publisher, and stationary base odometry.
++Bag mode rejects rather than clips an out-of-range recorded trajectory.
++
++While running, deadman release/staleness freezes playback time and inhibits
++new targets. Resume requires the actual pose to match the paused trajectory
++target; pause duration is never accumulated. E-stop, malformed/stale feedback,
++base movement/stale odometry, nonzero `/cmd_vel`, competing arm publishers,
++control scheduling gaps or prolonged tracking lag abort the replay. E-stop
++reset alone cannot resume it. The complete state requires final-pose feedback
++within the configured tolerances, and does not loop.
++
++The existing e-stop behavior inhibits future publications. A previously sent
++MOVE-J target may continue executing. This change does not claim to implement
++an immediate physical stop or prevent another controller from driving the base.
++The physical stop procedure and control ownership must be verified on site.
++
++## Offline validation performed on 2026-11-20
++
++Tests ran in `station/station:humble` with `--network none`, no CAN or input
++device mounts, and read-only candidate/bag mounts. No real node was started.
++
++- 135 tests passed: 22 new trajectory/interlock/integration tests plus existing
++  mapping, haptic-law and contact-estimator tests.
++- `colcon build --symlink-install --packages-select kotek_teleop` passed in a
++  disposable workspace. Only existing setuptools `script-dir` deprecation
++  warnings appeared.
++- The installed `ros2 run kotek_teleop bag_inspect` command read the actual
++  `/home/trs/bags/pick_place_01/pick_place_01_0.mcap` successfully.
++- 20,072 joint records became 10,036 samples after merging 10,036 identical
++  duplicate timestamps. Duration: 167.25 simulation seconds.
++- Entire recorded arm/width trajectory passes the station's existing limits.
++  This is not a collision, firmware-limit or physical-scene certification.
++- Start: `[0, 0.0027, -0.0003, -0.0015, 0, 0]` rad, gripper width `0` m.
++  End: `[0.5973, 1.9208, -0.8131, 1.2726, -0.415, -2.3279]` rad,
++  width `0.0798` m. Width range: `0..0.08` m.
++
++No hardware execution, axes/scene calibration, load/contact behavior or stop
++distance has been validated. Existing real limits intentionally contain slack;
++passing this table is not proof that firmware will execute every target.
++
++## Files on the station
++
++- Source: `/home/trs/station/src/kotek_teleop/`.
++- Original bag: `/home/trs/bags/pick_place_01/`.
++- Isolated tested candidate: `/home/trs/station/scratchpad/bag_replay_candidate/`.
++- New optional profile: `/home/trs/station/config/bag_replay.yaml`.
++- The running `station-armteleop` image is not replaced by editing host source.
++
++## Offline inspection
++
++The candidate can be inspected without connecting to the robot:
++
++```bash
++docker run --rm --network none \
++  -e PYTHONDONTWRITEBYTECODE=1 \
++  -v /home/trs/station/scratchpad/bag_replay_candidate:/candidate:ro \
++  -v /home/trs/bags:/bags:ro \
++  --entrypoint bash station/station:humble -lc '
++    source /opt/ros/humble/setup.bash
++    export PYTHONPATH=/candidate:$PYTHONPATH
++    python3 -m kotek_teleop.bag_replay \
++      /bags/pick_place_01/pick_place_01_0.mcap
++  '
++```
++
++## Supervised deployment: not executed automatically
++
++1. Review the diff and the sim-to-real joint-axis and jaw-width mapping with
++   the station maintainer. The candidate computes width as `joint7 - joint8`.
++   Confirm real jaw opening, joint zero references and object/wall geometry;
++   this bag contains a two-box wall mounting task, including simulated magnetic
++   retention. A real setup must supply the corresponding retention mechanism.
++2. Build the station image using its existing build procedure. Do not modify
++   the running container or start a second arm publisher. Arrange a supervised
++   service replacement; do not run `station up` merely to inspect a bag.
++3. Copy the bag into the station's existing `/lab` share if needed:
++
++   ```bash
++   mkdir -p /home/trs/isaaclab-hiveboard/experiments/mobile_hiveboard/data/arm_bags
++   cp -a /home/trs/bags/pick_place_01 \
++     /home/trs/isaaclab-hiveboard/experiments/mobile_hiveboard/data/arm_bags/
++   ```
++
++4. Review all values in `config/bag_replay.yaml`. The profile is not loaded by
++   the live compose service. `bag_mapping_confirmed: false` deliberately prevents
++   hardware-output initialization. Set it true only after the mapping and scene
++   review. Tolerances and speed defaults are starting points, not measured safety
++   limits. Keep the base parked and other motion tasks inactive.
++5. During the arranged service replacement, add the optional profile AFTER the
++   existing teleop profile to the existing arm commander invocation:
++
++   ```text
++   ros2 run kotek_teleop piper_leader_node --ros-args
++     --params-file /station/config/teleop.yaml
++     --params-file /station/config/bag_replay.yaml
++     -p arm_target:=real
++   ```
++
++   This illustrates arguments for the sole commander; it is not an instruction
++   to launch another foreground process alongside `station-armteleop`.
++6. Verify the physical arm stop mechanism with the maintainer. Prepare the arm
++   at the bag's first pose using the established supervised station procedure;
++   replay never moves it into that pose. Check fresh `/joint_states_single` and
++   `/odom`, release the deadman, and ensure the e-stop latch is clear only when
++   the site is ready. Replay does not enable the motors or reset e-stop.
++7. Once the approved bag-mode commander is the only owner, its explicit start
++   request is:
++
++   ```bash
++   ros2 service call /piper_leader_node/bag_start std_srvs/srv/Trigger '{}'
++   ```
++
++   A successful response only arms playback. A held deadman then permits
++   execution. It also enables the station's existing base teleop path, so do
++   not deflect the SpaceMouse; base command/motion detection aborts this arm
++   replay but is not a physical base lock.
++8. `~/bag_abort` inhibits future targets and latches the replay abort. It is not
++   a physical e-stop:
++
++   ```bash
++   ros2 service call /piper_leader_node/bag_abort std_srvs/srv/Trigger '{}'
++   ```
++
++9. First test a reviewed short segment under supervision before attempting the
++   full task. Initial runtime behavior, tolerances, and feedback latency still
++   require hardware validation. At speed scale 0.25, this full bag takes at least
++   669 seconds of active time; feedback gating and pauses can extend it.
++
++## Rollback
++
++Restore the source backup recorded during installation, or reverse the patch
++after checking that no later work depends on it. The existing compose service
++configuration is unchanged. No rollback of a running service is needed until
++someone explicitly rebuilds and deploys the image.
+diff --git a/src/kotek_teleop/setup.py b/src/kotek_teleop/setup.py
+--- a/src/kotek_teleop/setup.py
++++ b/src/kotek_teleop/setup.py
+@@ -22,6 +22,7 @@
+     tests_require=['pytest'],
+     entry_points={
+         'console_scripts': [
++            'bag_inspect = kotek_teleop.bag_replay:main',
+             'spacemouse_teleop_node = kotek_teleop.spacemouse_teleop_node:main',
+             'piper_leader_node = kotek_teleop.piper_leader_node:main',
+         ],
+diff --git a/src/kotek_teleop/package.xml b/src/kotek_teleop/package.xml
+--- a/src/kotek_teleop/package.xml
++++ b/src/kotek_teleop/package.xml
+@@ -18,6 +18,9 @@
+   <depend>geometry_msgs</depend>
+   <depend>std_msgs</depend>
+   <depend>std_srvs</depend>
++  <exec_depend>nav_msgs</exec_depend>
++  <exec_depend>rosbag2_py</exec_depend>
++  <exec_depend>rosbag2_storage_mcap</exec_depend>
+ 
+   <test_depend>ament_copyright</test_depend>
+   <test_depend>ament_flake8</test_depend>

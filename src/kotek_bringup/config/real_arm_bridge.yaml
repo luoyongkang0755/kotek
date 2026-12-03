@@ -1,0 +1,42 @@
+/piper/real_arm_bridge:
+  ros__parameters:
+    use_sim_time: false
+    # Feedback-only by default. These are startup settings, not enable services.
+    execution_enabled: false
+    mapping_confirmed: false
+    scene_confirmed: false
+    stop_verified: false
+    # Must be an EXISTING, verified hardware arm stop, std_srvs/srv/Trigger.
+    # /teleop/estop previously gated targets only; it is not that stop service.
+    stop_service: ''
+    state_topic: /joint_states_single
+    command_topic: /joint_ctrl_single
+    deadman_topic: /teleop/deadman
+    estop_topic: /teleop/estop
+    odom_topic: /odom
+    command_rate: 50.0
+    feedback_stale_s: 0.20
+    # Requires station and driver system clocks to agree; no simulated /clock.
+    source_stamp_tolerance_s: 0.50
+    deadman_stale_s: 0.20
+    odom_stale_s: 0.50
+    # Abort scheduler overruns; never use a long pause as a large rate-limit dt.
+    max_tick_gap_s: 0.10
+    settle_timeout_s: 5.0
+    tracking_timeout_s: 1.0
+    max_duration_s: 180.0
+    # Same parked-base thresholds as bag replay; anchor persists across goals.
+    base_translation_m: 0.005
+    base_rotation_rad: 0.01
+    base_linear_m_s: 0.005
+    base_angular_rad_s: 0.005
+    # Bag 07: 65 mm command, 66.5 mm observed, 68.67 mm physical opening limit.
+    max_width_m: 0.065
+    # Initial commissioning bounds, not a claim about rated hardware capability.
+    max_joint_rate_rad_s: 0.30
+    max_width_rate_m_s: 0.02
+    lowpass_hz: 10.0
+    speed_percent: 10
+    gripper_effort_nm: 1.0
+    arm_tolerance_rad: 0.03
+    width_tolerance_m: 0.003

@@ -14,6 +14,8 @@
 
   <exec_depend>kotek_base_control</exec_depend>
   <exec_depend>kotek_isaac_bridge</exec_depend>
+  <exec_depend>kotek_real_arm</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>kotek_manipulation</exec_depend>
   <exec_depend>kotek_task_coordinator</exec_depend>
   <exec_depend>kotek_wall_mount_task</exec_depend>

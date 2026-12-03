@@ -1,4 +1,5 @@
 #include "kotek_manipulation/piper_manipulator.hpp"
+#include "kotek_manipulation/gripper_opening.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -89,6 +90,10 @@ PiperManipulator::Params PiperManipulator::loadParams()
     declare_parameter<double>("retreat_height", p.default_retreat_height);
   p.grasp_width = declare_parameter<double>("grasp_width", p.grasp_width);
   p.gripper_open = declare_parameter<double>("gripper_open", p.gripper_open);
+  p.gripper_named_open_max_width = declare_parameter<double>(
+    "gripper_named_open_max_width", p.gripper_named_open_max_width);
+  // Validate even when the cap would otherwise be skipped (negative/NaN).
+  capNamedGripperOpening(0.0, 0.0, p.gripper_named_open_max_width);
   p.grasp_pitch = declare_parameter<double>("grasp_pitch", p.grasp_pitch);
   p.place_pitch = declare_parameter<double>("place_pitch", p.place_pitch);
   p.grasp_yaw_snap_step =
@@ -639,7 +644,23 @@ bool PiperManipulator::cartesianMoveTo(
 
 bool PiperManipulator::moveGripperNamed(const std::string & name, std::string & error_out)
 {
-  move_group_gripper_->setNamedTarget(name);
+  if (name == "open" && params_.gripper_named_open_max_width > 0.0) {
+    auto targets = move_group_gripper_->getNamedTargetValues(name);
+    if (targets.count("joint7") == 0 || targets.count("joint8") == 0) {
+      error_out = "named open target is missing a finger joint";
+      return false;
+    }
+    const auto capped = capNamedGripperOpening(
+      targets.at("joint7"), targets.at("joint8"), params_.gripper_named_open_max_width);
+    targets["joint7"] = capped.first;
+    targets["joint8"] = capped.second;
+    if (!move_group_gripper_->setJointValueTarget(targets)) {
+      error_out = "capped open target is outside gripper bounds";
+      return false;
+    }
+  } else {
+    move_group_gripper_->setNamedTarget(name);
+  }
   moveit_msgs::msg::MotionPlanRequest request;
   move_group_gripper_->constructMotionPlanRequest(request);
   return sendMoveGroupRequest(request, error_out);

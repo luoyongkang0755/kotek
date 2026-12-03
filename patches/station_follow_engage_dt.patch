@@ -1,0 +1,14 @@
+--- a/kotek_teleop/piper_leader_node.py
++++ b/kotek_teleop/piper_leader_node.py
+@@ -558,6 +558,11 @@
+         self._first_follow_tick = False
+         if just_engaged:
+             self._reanchor_to_sim_state()
++            # Released time is not motion time. Otherwise the first dt
++            # reaches 0.2 s and allows a 0.2 rad step at a 1 rad/s limit.
++            # Keep measured dt on subsequent active ticks. See the offline
++            # reproduction in docs/teleop_engage_incident_20261125.md.
++            self._last_tick_t = 0.0
+         if not self._anchor_ok:
+             return   # never publish from an unanchored state
+ 

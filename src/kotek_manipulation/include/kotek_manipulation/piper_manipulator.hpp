@@ -153,6 +153,9 @@ private:
     double default_retreat_height = 0.15;
     double grasp_width = 0.024;
     double gripper_open = 0.04;
+    // Total width cap for SRDF named "open", including release/error paths.
+    // Zero preserves the existing named target; hardware capture opts into 65 mm.
+    double gripper_named_open_max_width = 0.0;
     // Split from a single shared gripper_pitch (docs/pick_and_delivery_report.md's
     // tuning history) once the wall-mount task's live /piper/compute_ik sweep
     // (with the riser cube and wall modeled as real MoveIt CollisionObjects,

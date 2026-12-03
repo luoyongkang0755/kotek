@@ -19,6 +19,10 @@ services:
       - RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
     volumes:
       - ../src:/workspace/src/kotek:rw
+      # Recorded sim trajectories + real-robot bags: host-persistent output
+      # for kotek_trajectory_tools (data/ is gitignored). rw because the
+      # recorder writes here; nothing outside kotek_ws is exposed.
+      - ../data:/workspace/data:rw
       # isaac_simulation is reused read-only from the host clone; it is never
       # modified by this workspace (see plan section 4).
       - /home/trs/isaac_simulation:/workspace/src/isaac_simulation:ro

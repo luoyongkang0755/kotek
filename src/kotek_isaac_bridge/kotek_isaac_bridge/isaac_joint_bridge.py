@@ -25,6 +25,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
+from kotek_isaac_bridge.gripper_commands import symmetric_gripper_positions
 
 
 def _duration_to_seconds(duration_msg) -> float:
@@ -72,6 +73,9 @@ class IsaacJointBridge(Node):
         self.declare_parameter(
             'arm_joints', ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6'])
         self.declare_parameter('gripper_joints', ['joint7', 'joint8'])
+        # Optional capture profile: real /joint_ctrl_single represents width,
+        # not independent finger centers. See docs/recording_gripper_compatibility.md.
+        self.declare_parameter('symmetric_gripper_commands', False)
         self.declare_parameter('command_rate', 100.0)
         self.declare_parameter('goal_time_tolerance', 2.0)
         self.declare_parameter('position_tolerance', 0.02)
@@ -87,6 +91,9 @@ class IsaacJointBridge(Node):
         self._isaac_state_topic = self.get_parameter('isaac_state_topic').value
         self._isaac_command_topic = self.get_parameter('isaac_command_topic').value
         self._command_rate = float(self.get_parameter('command_rate').value)
+        self._symmetric_gripper_commands = bool(
+            self.get_parameter('symmetric_gripper_commands').value)
+        self._capture_finger_names = tuple(self.get_parameter('gripper_joints').value)
         self._goal_time_tolerance = float(self.get_parameter('goal_time_tolerance').value)
         self._position_tolerance = float(self.get_parameter('position_tolerance').value)
         self._stall_position_delta = float(self.get_parameter('stall_position_delta').value)
@@ -232,6 +239,9 @@ class IsaacJointBridge(Node):
         return list(points[-1].positions)
 
     def _publish_command(self, joint_names, positions):
+        if self._symmetric_gripper_commands:
+            positions = symmetric_gripper_positions(
+                joint_names, positions, self._capture_finger_names)
         msg = JointState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.name = list(joint_names)

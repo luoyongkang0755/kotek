@@ -1,0 +1,57 @@
+--- a/kotek_teleop/piper_leader_node.py
++++ b/kotek_teleop/piper_leader_node.py
+@@ -37,6 +37,7 @@
+ watching.
+ """
+ import math
++from pathlib import Path
+ import time
+ 
+ import rclpy
+@@ -48,6 +49,8 @@
+ from nav_msgs.msg import Odometry
+ from geometry_msgs.msg import Twist
+ from kotek_teleop.bag_replay import Replay, Sample, load_mcap
++from kotek_teleop.command_trajectory import CommandReplay
++from kotek_teleop.prepared_replay import load_prepared_trajectory
+ 
+ from kotek_teleop.contact_estimator import ContactEstimator, ContactParams
+ from kotek_teleop.haptic_law import HapticInputs, HapticLaw, HapticParams
+@@ -94,6 +97,10 @@
+         # Bag playback is opt-in; leader behavior remains the default.
+         self.declare_parameter('input_mode', 'leader')
+         self.declare_parameter('bag_path', '')
++        self.declare_parameter('bag_input_format', 'feedback_mcap')
++        self.declare_parameter('bag_source_mcap', '')
++        self.declare_parameter('bag_reference_phase_window_s', 0.25)
++        self.declare_parameter('bag_min_contact_gap_m', 0.003)
+         self.declare_parameter('bag_topic', '/piper/joint_states')
+         self.declare_parameter('bag_mapping_confirmed', False)
+         self.declare_parameter('bag_speed_scale', 0.25)
+@@ -236,10 +243,23 @@
+                 value = float(self.get_parameter(name).value)
+                 if not math.isfinite(value) or value <= 0:
+                     raise ValueError(f'{name} must be finite and positive')
+-            trajectory = load_mcap(str(self.get_parameter('bag_path').value),
+-                                   str(self.get_parameter('bag_topic').value))
++            input_format = str(self.get_parameter('bag_input_format').value)
++            replay_class = Replay
++            if input_format == 'command_reference_json':
++                trajectory = load_prepared_trajectory(
++                    str(self.get_parameter('bag_path').value),
++                    str(self.get_parameter('bag_source_mcap').value),
++                    Path(__file__).parent,
++                    float(self.get_parameter('bag_reference_phase_window_s').value),
++                    float(self.get_parameter('bag_min_contact_gap_m').value))
++                replay_class = CommandReplay
++            elif input_format == 'feedback_mcap':
++                trajectory = load_mcap(str(self.get_parameter('bag_path').value),
++                                       str(self.get_parameter('bag_topic').value))
++            else:
++                raise ValueError('unsupported bag_input_format')
+             trajectory.validate_real()
+-            self._replay = Replay(
++            self._replay = replay_class(
+                 trajectory,
+                 float(self.get_parameter('bag_speed_scale').value),
+                 float(self.get_parameter('bag_joint_tolerance_rad').value),

@@ -1,0 +1,39 @@
+# Full 07 recording is 456.38 sim seconds including its unchanged idle tail.
+# Increase only test budgets; all control rates, tolerances and gates are unchanged.
+# Isaac-only validation; these values never configure the live station service.
+warmup_sim_s: 5.0       # no MoveIt warm-up: only bridge discovery and settling
+settle_sim_s: 5.0       # observe box retention after trajectory completion/abort
+max_wall_s: 1800.0      # cap a slow or stalled simulator
+max_run_sim_s: 700.0   # feedback-gated progress may take longer than recorded time
+log_interval_sim_s: 0.1
+expected_held_boxes: 2
+minimum_lift_m: 0.04   # diagnostic: object actually left the riser
+held_face_gap_limit_m: 0.006 # contact-holddown range; also inspect raw gap/drift
+held_speed_limit_m_s: 0.005  # stationary retention; slip events remain reported
+held_drift_limit_m: 0.01 # same 10 mm slip threshold as the magnet's physical watchdog
+base_drift_limit_m: 0.005
+gate_run_sim_s: 0.15   # exercise controls during the recording's initial idle segment
+gate_pause_sim_s: 0.5
+command_pre_roll_s: 1.0 # recorded idle before first command, for explicit start/gate tests
+# Same state-machine/filter path as station; 1x reproduces recorded sim timing.
+# Production station profile remains at 0.25x and is not changed by this test.
+bag_speed_scale: 1.0
+bag_joint_tolerance_rad: 0.03
+bag_reference_phase_window_s: 0.25 # one correlated recorded pose; strict close/open checkpoints
+bag_width_tolerance_m: 0.003
+bag_min_contact_gap_m: 0.003 # total gap: 2 * existing 1.5 mm per-finger contact tolerance
+bag_feedback_stale_s: 0.25
+bag_max_tick_s: 0.1
+bag_tracking_timeout_s: 5.0
+bag_odom_stale_s: 0.5
+bag_base_translation_m: 0.005
+bag_base_rotation_rad: 0.01
+bag_base_linear_m_s: 0.005
+bag_base_angular_rad_s: 0.005
+lowpass_fc_hz: 10.0
+real_max_joint_rate_rad_s: 1.0
+real_max_gripper_rate_m_s: 0.1
+real_speed_percent: 10
+real_gripper_effort_nm: 1.0
+command_rate: 60.0      # station callback executed once per effective physics tick
+deadman_stale_s: 0.20

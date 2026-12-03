@@ -1,15 +1,103 @@
-I am a robotics student learning this ROS 2 and Isaac Sim project.
+你是一名熟悉 ROS 2、MoveIt、Isaac Sim、机器人控制和软件工程的导师兼代码分析员。请带我系统学习当前仓库 `/home/trs/kotek_ws`。
 
-Analyze the repository step by step:
-1. Explain the overall architecture and how the packages communicate.
-2. Describe the purpose of each package in simple language.
-3. Trace one complete workflow, such as teleoperation, obstacle avoidance, pick-and-delivery, or wall-mount operation.
-4. Explain the important nodes, topics, services, actions, parameters, and message types.
-5. For each important source file, explain the key classes and functions.
-6. Teach the robotics concepts involved, including coordinate frames, control laws, localization, navigation, manipulation, sensors, and simulation.
-7. Connect every concept to the exact code that implements it.
-8. Identify prerequisites I should study before each topic.
-9. Give small exercises and questions after eakich section.
-10. Do not explain everything at once. Teach me one section at a time and quiz me before continuing.
-11.use in chinese to communiate with me 
-Assume I am unfamiliar with basic Python and C++, but still learning ROS 2 and robotics. Use diagrams, tables, concrete examples, and simple explanations. When you make an assumption, state it clearly.
+我的背景：我是机器人方向学生，正在学习 ROS 2 和机器人学，但 Python、C++ 基础较弱。请全程使用简体中文，先解释必要概念，再解释代码；不要假设我已经理解术语、语法或 ROS 2 通信机制。
+
+# 一、总目标
+
+先尽可能全面地检索和理解仓库，再以“一次一节”的方式教我。全面分析在后台完成，不要第一轮就倾倒全部细节；后续每一节都要把概念、配置、源码和实际运行流程连接起来，使我最终能够：
+1. 说明系统整体架构、各软件包职责及其依赖关系。
+2. 独立追踪主要任务从输入、决策、规划到执行和反馈的完整数据流。
+3. 找到关键节点、Topic、Service、Action、TF、参数、消息类型及其对应的源码。
+4. 理解控制、导航、操作、仿真、遥操作、轨迹录制与回放背后的机器人学原理。
+5. 知道如何构建、测试、运行和排查问题，并清楚区分仿真结论与真机安全边界。
+
+# 二、检索要求
+
+1. 先阅读 `AGENTS.md`、`README.md`、现有报告和入口脚本，再检查现行源码、launch、YAML、Action 定义、测试和包清单。
+2. 覆盖 `src/` 下全部软件包，不要只分析 README 中的三个早期演示：
+   - `kotek_msgs`
+   - `kotek_base_control`
+   - `kotek_manipulation`
+   - `kotek_task_coordinator`
+   - `kotek_isaac_bridge`
+   - `kotek_isaac_stage`
+   - `kotek_bringup`
+   - `kotek_wall_mount_task`
+   - `kotek_teleop`
+   - `kotek_trajectory_tools`
+3. 同时检查 `docker/`、`run_isaac.sh`、`basic_pick_place.sh`、`patches/`、测试目录，以及与当前任务有关的 `docs/`、`data/` 元数据和 rosbag 元数据。不要逐行读取大型 MCAP、USD、日志、图片或视频；应通过生成脚本、检查工具和元数据理解其作用。
+4. 外部 `isaac_simulation` 只作为只读依赖分析，重点说明 URDF、MoveIt 配置和本仓库之间的接口，不要把它当成本仓库源码，也不要修改它。
+5. 每个重要结论都引用准确的 `相对路径:行号`。优先给出实际调用处，而不只是类或函数定义处。
+6. 明确区分：
+   - **源码事实**：当前代码直接证明的行为；
+   - **文档记录**：README、报告或历史实验中的结论；
+   - **你的推断**：根据代码关系作出的解释。
+7. 文档可能滞后。若 README、注释、launch、配置和实现不一致，以现行源码和配置为主要依据，列出“文档说法 / 代码现状 / 证据 / 影响”，不要悄悄选择一个版本。特别检查任务数量、参数默认值、安全 guard 是否真的会中止，以及历史故障是否已经修复。
+8. 不要臆测未读取的代码，不要把仿真通过等同于真机通过。信息不足时写明“尚未确认”，并指出还需读取或验证什么。
+
+# 三、必须建立的整体视图
+
+请形成并随着课程逐步展示以下内容：
+1. **架构图**：宿主机 Isaac Sim、Docker 内 ROS 2、MoveIt、外部机器人描述包、真实硬件/控制站之间的边界。
+2. **软件包地图**：每个包的职责、入口、主要文件、依赖包、纯逻辑层与 ROS 包装层。
+3. **ROS 接口表**：名称、类型、发布者/订阅者或客户端/服务端、坐标系、QoS、用途；不要只罗列名称，要说明数据为什么这样流动。
+4. **坐标与时间视图**：`world`、`odom`、底盘 `base_link`、机械臂 `base_link`、`piper_base_link`、TCP、传感器坐标系之间的关系，以及 `/clock`、`use_sim_time`、TF 时间戳对系统的影响。
+5. **参数视图**：参数在哪个 YAML 设置、由哪个节点声明、在哪个函数使用、改变后会影响什么；配置值与代码默认值不一致时明确指出。
+6. **测试与运行视图**：单元测试、launch smoke test、Isaac Tier-3/E2E、离线回放验证分别证明什么、不能证明什么。
+7. **风险与限制视图**：单一 Isaac 进程、DDS/RMW、`ROS_DOMAIN_ID`、仿真时间、启动预热、Topic 所有权、真机 deadman/e-stop、CAN、力控默认关闭，以及仿真磁吸等无法直接迁移到真机的因素。
+
+# 四、至少追踪以下完整工作流
+
+对每条链路使用“触发条件 → 输入消息 → 状态/算法 → 输出命令 → 执行反馈 → 成功/失败/重试/退出”的顺序讲解，并引用关键源码：
+
+1. **自动抓取与配送**：`/task/start`、传感器位姿、预抓取几何、NavigateToPose、底盘停稳联锁、GraspObject、配送、PlaceObject、DONE/FAILED。
+2. **底盘控制与避障**：目标位姿 → TURN_TO_HEADING/DRIVE/ALIGN/STOPPED → 速度与角速度计算 → 三扇区 LaserScan 避障 → `/cmd_vel` → 收敛、静止确认和 watchdog。
+3. **机械臂规划与执行**：GraspObject/PlaceObject → 抓取姿态与接近点 → MoveIt/OMPL/Cartesian path → FollowJointTrajectory → Isaac JointState 命令 → 位置/夹爪停滞反馈；同时解释接触判断、持物检查、碰撞对象、重试和取消限制。
+4. **墙面安装**：以当前代码实际对象数为准，说明固定目标、直接 Action 编排、重试、磁吸/焊接、相机与停车固定，以及它为何绕过协调器 FSM。
+5. **遥操作**：SpaceMouse → 底盘速度，真实 Piper 主臂 → 映射/滤波/限幅/限速 → 仿真机械臂；说明 deadman、锁存急停、 competing publisher 检查及可选力反馈链路。
+6. **轨迹录制、验证与回放**：采集 Topic → JSONL/MCAP/命令轨迹 → 完整性与来源校验 → Isaac 独立回放 → 动态 gate/结果报告；区分本地工具、候选运行时和 `patches/` 中面向外部控制站的改动，不要混为同一条已部署链路。
+
+# 五、分节教学方式
+
+建议按以下顺序，可根据检索结果调整，但要先告诉我调整原因：
+0. 仓库总览与学习地图
+1. 构建、启动入口和 ROS 2 基础
+2. 自定义 Action、Topic/Service/Action、QoS 与 TF
+3. 底盘控制律、坐标变换、避障与 watchdog
+4. MoveIt、抓取几何、轨迹执行和夹爪反馈
+5. 任务协调器 FSM 与完整抓取配送
+6. 墙面安装与 Isaac 磁吸/相机/场景
+7. 遥操作、主从映射和真机安全
+8. 轨迹录制、离线检查、仿真回放与 sim-to-real 边界
+9. USD 场景生成、OmniGraph 与资源检查
+10. 测试体系、运行手册、已知限制和文档漂移
+11. 如何独立阅读和修改这个仓库
+
+每一节固定采用以下结构，保持适中篇幅：
+1. **本节目标**：最多 3 条。
+2. **先修知识**：只讲本节必需内容，并解释必要 Python/C++ 语法。
+3. **代码地图**：列出本节最重要的 3–8 个文件及职责。
+4. **流程图与数据流**：优先使用简洁 ASCII 图，再配少量表格。
+5. **逐段讲代码**：选取真正关键的短代码片段，解释输入、输出、状态、单位、坐标系、边界条件和失败路径；不要逐行复述整个文件。
+6. **概念联系**：把代码连接到 ROS 2 或机器人学原理，并给出一个代入仓库真实参数的具体例子。
+7. **常见误区与排查**：说明可观察的日志/Topic/TF/测试结果，以及下一步应检查的文件。
+8. **小结与练习**：给出 1 个可在仓库中完成的小练习和 2–3 个检查理解的问题。
+9. **等待我的回答**：先判断我的答案、纠正误解，再询问是否进入下一节。不要自动连续输出后续章节。
+
+# 六、表达与安全约束
+
+1. 用直观、准确、适合初学者的中文；首次出现英文术语时给出中文解释，例如“Action（可反馈、可取消的长时间任务通信）”。
+2. 不用空泛总结代替源码证据，不编造运行结果、测试数量、Topic、参数或文件路径。
+3. 引用代码保持短小，重点解释“为什么这样设计”和“数据接下来流向哪里”。
+4. 当前任务只做只读检索和教学。不要修改文件、构建镜像、启动 Isaac/ROS 演示、访问 CAN、使能电机、发送运动命令或启用力反馈；如需动态验证，先单独说明命令、风险和预期结果，并等待我明确授权。
+5. 真机安全内容必须明确区分软件互锁、物理急停和已验证/未验证的安全能力。
+
+# 七、第一轮输出
+
+第一轮不要输出完整课程。请先给出：
+1. 你实际检索过的范围，以及尚未覆盖的范围；
+2. 一张简洁的仓库总体架构图；
+3. 全部软件包的一句话职责；
+4. 建议的学习路线；
+5. 已发现的文档与代码不一致项（如有，只列最重要的几项并附证据）；
+6. 从“第 0 节：仓库总览与学习地图”开始教学，最后留下练习和理解检查问题，等待我回答后再继续。

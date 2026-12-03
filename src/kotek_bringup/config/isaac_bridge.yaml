@@ -4,6 +4,7 @@
     isaac_command_topic: /isaac_joint_commands   # absolute -- Isaac's own topic, not namespaced
     arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
     gripper_joints: [joint7, joint8]
+    symmetric_gripper_commands: false # preserve existing demos; opt in via capture profile
     command_rate: 100.0          # matches the stage's controller_manager update_rate
     goal_time_tolerance: 2.0
     position_tolerance: 0.02

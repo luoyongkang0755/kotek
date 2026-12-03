@@ -205,3 +205,14 @@ cd ~/Projects/kotek_sim
 ./run.sh probe_grasp_tuning.py               # the depenetration sweep
 ./run.sh main.py --screenshots               # full no-ROS pick and place
 ```
+# Named-open hardware range correction (2026-11-24)
+
+The real trial of recording 05 exposed an opening mismatch: the SRDF named
+`open` requested about 80 mm total while the physical feedback plateaued at
+68.67 mm. The `gripper_open` scalar was not used by the named-target path.
+The opt-in `gripper_named_open_max_width` now caps the actual named open
+positions before planning, covering normal release and recovery calls.
+The ordinary default is disabled; capture 07 uses 65 mm. Pure helper tests
+and source recording audit guard this regression. See
+[recording 07](pick_place_07_recording.md) for the code path, measured opening
+range, test results and separate simulation/hardware validation status.

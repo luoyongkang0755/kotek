@@ -13,6 +13,17 @@ See `docs/pick_and_delivery_report.md` for the full diagnostic trail behind ever
 limitation mentioned in this README — root causes, ruled-out hypotheses, and exact reproduction
 commands for every claim. This README is the practical "how to run it" companion.
 
+Recorded wall-mount trajectories and station replay are documented in
+[`docs/pick_place_07_recording.md`](docs/pick_place_07_recording.md)
+(new 65 mm total-opening capture; current one-command simulation target),
+[`docs/pick_place_05_validation.md`](docs/pick_place_05_validation.md)
+(new same-chain recording and `./basic_pick_place.sh` one-command simulation),
+[`docs/pick_place_04_validation.md`](docs/pick_place_04_validation.md) (earlier
+failed recordings; superseded by recording 05) and
+[`docs/station_bag_replay.md`](docs/station_bag_replay.md). The Isaac-only
+dynamic validation entry is `replay_wall_bag_test.py`; it exercises the station
+bag code through a simulated driver, without starting a real-arm node.
+
 **Update**: the base-drive limitation previously documented here (the chassis not reliably
 translating under a commanded `/cmd_vel`) is now fixed and verified — see
 `docs/pick_and_delivery_report.md` section 1.7 for the full root-cause trail (three compounding
@@ -515,6 +526,12 @@ A standalone, ROS-free implementation of the same task lives at
 `physics_tuning.py` module, so the two cannot drift apart.
 
 ## Known limitations
+
+Real-arm online execution of the existing grasp program is under integration.
+See [the real-arm MoveIt integration guide](docs/real_arm_moveit.md) for the
+new execution bridge, disabled-by-default launch, offline checks and remaining
+station prerequisites. This is separate from the previously successful bag
+replay; do not treat the simulation launch as a hardware launch.
 
 - **Base translation under commanded `/cmd_vel`** -- RESOLVED (report sections 1.7 and 4.5).
   `tier3_regression_test.py` measures 58.72 cm of real displacement in the commanded +x

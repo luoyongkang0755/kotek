@@ -1,0 +1,7 @@
+# Initial planning bounds; must be reviewed against hardware before execution.
+# Do not inherit the Isaac launch's placeholder acceleration limits (5 rad/s^2).
+arm_velocity_rad_s: 0.30
+arm_acceleration_rad_s2: 0.30
+# MoveIt models each finger, while the driver controls total opening width.
+finger_velocity_m_s: 0.01
+finger_acceleration_m_s2: 0.02

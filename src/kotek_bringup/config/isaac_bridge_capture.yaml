@@ -1,0 +1,17 @@
+# Dedicated real-interface-compatible recording profile. Other values match
+# isaac_bridge.yaml; see its diagnostic comments and recording_gripper_compatibility.md.
+/piper/isaac_joint_bridge:
+  ros__parameters:
+    isaac_state_topic: /isaac_joint_states
+    isaac_command_topic: /isaac_joint_commands
+    arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6]
+    gripper_joints: [joint7, joint8]
+    # Width-only hardware cannot replay an independent target center. Keep
+    # width/closure force intent, but make EVERY target pair (+width/2,-width/2).
+    symmetric_gripper_commands: true
+    command_rate: 100.0        # same bridge timing as the established demo
+    goal_time_tolerance: 2.0   # same settle allowance; not loosened for this trial
+    position_tolerance: 0.02   # same controller completion check
+    stall_position_delta: 0.001
+    stall_ticks_required: 10   # same gripper stop-at-contact behavior
+    bounds_clamp_tolerance: 0.01 # same URDF-bound numerical settling tolerance

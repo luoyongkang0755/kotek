@@ -60,6 +60,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
 
   ament_add_gtest(test_pregrasp_geometry test/test_pregrasp_geometry.cpp)
+  ament_add_gtest(test_gripper_opening test/test_gripper_opening.cpp)
+  target_include_directories(test_gripper_opening PUBLIC include)
   target_include_directories(test_pregrasp_geometry PUBLIC include)
   ament_target_dependencies(test_pregrasp_geometry kotek_base_control)
 endif()

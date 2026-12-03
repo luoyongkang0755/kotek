@@ -1,0 +1,36 @@
+# Production-profile speed experiment: same gates, tolerances and target geometry.
+# Only playback rate and test duration budgets differ from the 1x validation.
+warmup_sim_s: 5.0
+settle_sim_s: 5.0
+max_wall_s: 1800.0
+max_run_sim_s: 900.0
+log_interval_sim_s: 0.1
+expected_held_boxes: 2
+minimum_lift_m: 0.04
+held_face_gap_limit_m: 0.006
+held_speed_limit_m_s: 0.005
+held_drift_limit_m: 0.01 # physical watchdog's existing slip threshold
+base_drift_limit_m: 0.005
+gate_run_sim_s: 0.15
+gate_pause_sim_s: 0.5
+command_pre_roll_s: 1.0
+bag_speed_scale: 0.25
+bag_joint_tolerance_rad: 0.03
+bag_reference_phase_window_s: 0.25 # same geometric tolerance, bounded timing uncertainty
+bag_width_tolerance_m: 0.003
+bag_min_contact_gap_m: 0.003 # same blocked-closure criterion as gripperContactReadback
+bag_feedback_stale_s: 0.25
+bag_max_tick_s: 0.1
+bag_tracking_timeout_s: 5.0
+bag_odom_stale_s: 0.5
+bag_base_translation_m: 0.005
+bag_base_rotation_rad: 0.01
+bag_base_linear_m_s: 0.005
+bag_base_angular_rad_s: 0.005
+lowpass_fc_hz: 10.0
+real_max_joint_rate_rad_s: 1.0
+real_max_gripper_rate_m_s: 0.1
+real_speed_percent: 10
+real_gripper_effort_nm: 1.0
+command_rate: 60.0
+deadman_stale_s: 0.2
